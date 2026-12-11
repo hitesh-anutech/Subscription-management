@@ -5,7 +5,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
-import { BillingCycle } from '@prisma/client';
+import { BillingCycle, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -13,6 +13,7 @@ import { SettingsService } from '../settings/settings.service';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import type { AppConfig } from '../config/configuration';
 import type { CreateQuickQuoteDto, UpdateQuickQuoteDto, SendQuoteDto, AcceptQuoteDto, RejectQuoteDto } from './dto/quick-quotes.dto';
+import { ZohoService } from '../zoho/zoho.service';
 
 const CURRENCY_SYMBOLS: Record<string, string> = {
   INR: '₹', USD: '$', AED: 'AED ', EUR: '€', GBP: '£',
@@ -56,6 +57,7 @@ export class QuickQuotesService {
     private readonly auditLogs: AuditLogsService,
     private readonly config: ConfigService<AppConfig, true>,
     private readonly settings: SettingsService,
+    private readonly zoho: ZohoService,
   ) {}
 
   // ------------------------------------------------------------------
@@ -110,6 +112,12 @@ export class QuickQuotesService {
       },
     });
     if (!quote) throw new NotFoundException(`Quote ${id} not found`);
+
+    // Back-fill address for existing-customer quotes created before this feature
+    if (quote.customerType === 'existing' && quote.zohoCustomerId && !quote.zohoCustomerMeta) {
+      this.snapshotZohoCustomerMeta(quote.id, quote.targetOrganizationId, quote.zohoCustomerId).catch(() => {});
+    }
+
     return quote;
   }
 
@@ -193,6 +201,7 @@ export class QuickQuotesService {
       termsAndConditions: dto.terms_and_conditions,
       notesToCustomer: dto.notes_to_customer,
       internalNotes: dto.internal_notes,
+      pdfTemplate: dto.pdf_template ?? null,
       createdByUserId: userId,
       ...(dto.quote_reference && { metadata: { reference: dto.quote_reference } }),
       quoteNumber,
@@ -224,6 +233,12 @@ export class QuickQuotesService {
     });
 
     this.logger.log(`Created quote ${quote.quoteNumber} (${dto.customer_type})`);
+
+    // Snapshot address/GSTIN from ZohoCache for existing-customer quotes (fire-and-forget)
+    if (quote.customerType === 'existing' && quote.zohoCustomerId) {
+      this.snapshotZohoCustomerMeta(quote.id, dto.target_organization_id, quote.zohoCustomerId).catch(() => {});
+    }
+
     return quote;
   }
 
@@ -265,6 +280,7 @@ export class QuickQuotesService {
         ...(dto.terms_and_conditions !== undefined && { termsAndConditions: dto.terms_and_conditions }),
         ...(dto.notes_to_customer !== undefined && { notesToCustomer: dto.notes_to_customer }),
         ...(dto.internal_notes !== undefined && { internalNotes: dto.internal_notes }),
+        ...(dto.pdf_template !== undefined && { pdfTemplate: dto.pdf_template }),
       },
     });
 
@@ -338,7 +354,7 @@ export class QuickQuotesService {
         await this.email.send({
           to: recipient,
           subject: `Your quote ${quote.quoteNumber} from ${quote.targetOrganization?.name ?? 'Excel Technologies'}`,
-          html: this.buildQuoteEmailHtml(quote, tokenExpiry),
+          html: await this.buildQuoteEmailHtml(quote, tokenExpiry),
           organizationId: quote.targetOrganizationId,
           attachments,
         });
@@ -374,15 +390,92 @@ export class QuickQuotesService {
 
   /**
    * Email-client-safe (inline CSS, table-layout) rendering of the quote as a
+  // ------------------------------------------------------------------
+  // Customer meta helpers (Existing-customer address snapshot)
+  // ------------------------------------------------------------------
+
+  /**
+   * Resolves Bill-To address data for existing-customer quotes.
+   * First checks the snapshot stored at creation time (`zohoCustomerMeta`),
+   * then falls back to a ZohoCache lookup for older quotes without a snapshot.
+   * Returns null for Lead-type quotes (address lives on `quote.lead`).
+   */
+  private async resolveZohoCustomerMeta(
+    quote: Awaited<ReturnType<QuickQuotesService['findOne']>>,
+  ): Promise<Record<string, unknown> | null> {
+    if (quote.customerType !== 'existing') return null;
+
+    const snapshot = (quote.zohoCustomerMeta as Record<string, unknown> | null) ?? null;
+    if (snapshot) return snapshot;
+
+    if (!quote.zohoCustomerId) return null;
+
+    // Fallback: live ZohoCache lookup (for quotes created before this feature)
+    const cache = await this.prisma.zohoCache.findUnique({
+      where: {
+        uq_zoho_cache_entity: {
+          organizationId: quote.targetOrganizationId,
+          entityType: 'customer',
+          zohoId: quote.zohoCustomerId,
+        },
+      },
+      select: { email: true, phone: true, gstin: true, extra: true },
+    });
+    if (!cache) return null;
+
+    const extra = (cache.extra ?? {}) as Record<string, unknown>;
+    return {
+      email: cache.email ?? undefined,
+      phone: cache.phone ?? undefined,
+      gstin: cache.gstin ?? undefined,
+      billing_address: extra.billing_address ?? undefined,
+    };
+  }
+
+  /**
+   * Snapshots ZohoCache address data into `zohoCustomerMeta` on the quote.
+   * Called fire-and-forget after quote creation for existing-customer quotes.
+   */
+  private async snapshotZohoCustomerMeta(
+    quoteId: string,
+    orgId: string,
+    zohoId: string,
+  ): Promise<void> {
+    try {
+      // fetchContactFull does a live Zoho API call when billing_address is
+      // missing from cache (list-sync doesn't include it; full-contact does).
+      const contact = await this.zoho.fetchContactFull(orgId, zohoId);
+      if (!contact) return;
+
+      const meta: Record<string, unknown> = {};
+      if (contact.email)           meta.email           = contact.email;
+      if (contact.phone)           meta.phone           = contact.phone;
+      if (contact.gstin)           meta.gstin           = contact.gstin;
+      if (contact.billing_address) meta.billing_address = contact.billing_address;
+
+      if (Object.keys(meta).length > 0) {
+        await this.prisma.quickQuote.update({
+          where: { id: quoteId },
+          data: { zohoCustomerMeta: meta as Prisma.InputJsonValue },
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`Customer meta snapshot failed for quote ${quoteId}: ${String(err)}`);
+    }
+  }
+
+  // ------------------------------------------------------------------
+
+  /**
    * PDF-like page: greeting on the grey backdrop, a white A4-style sheet
    * (org header · BILL TO · items · totals · terms — mirrors the print page),
    * then the sign-off below the sheet. No links/buttons in the mail — the
    * quote is accepted manually in the app (user decision, 2026-07-15).
    */
-  private buildQuoteEmailHtml(
+  private async buildQuoteEmailHtml(
     quote: Awaited<ReturnType<QuickQuotesService['findOne']>>,
     tokenExpiry: Date,
-  ): string {
+  ): Promise<string> {
     const esc = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     // Zero-width spaces after dots / around @ so Gmail/Outlook don't auto-link
@@ -398,6 +491,18 @@ export class QuickQuotesService {
     const greetName =
       quote.lead?.contactName || quote.lead?.companyName || quote.zohoCustomerName || 'Customer';
     const billToName = quote.lead?.companyName || quote.zohoCustomerName || 'Customer';
+
+    // Address / GSTIN for existing-customer quotes
+    const isExisting  = quote.customerType === 'existing';
+    const zohoMeta    = await this.resolveZohoCustomerMeta(quote);
+    const metaEmail   = isExisting ? ((zohoMeta?.email  as string | null) ?? null) : null;
+    const metaGstin   = isExisting ? ((zohoMeta?.gstin  as string | null) ?? null) : null;
+    const addr        = (zohoMeta?.billing_address as Record<string, unknown> | null) ?? null;
+    const addrLine1   = (addr?.address  as string | null) ?? null;
+    const addrLine2   = (addr?.street2  as string | null) ?? null;
+    const cityStateZip = [addr?.city, addr?.state, addr?.zip].filter(Boolean).join(', ') || null;
+    const addrCountry  = ((addr?.country as string || '') !== 'India' ? (addr?.country as string || '') : '') || null;
+
     const billToLocation = [quote.lead?.city, quote.lead?.state].filter(Boolean).join(', ');
 
     // Items table: # | Item | Qty | Rate | Amount (no tax/discount columns — per user)
@@ -473,10 +578,10 @@ export class QuickQuotesService {
       <div style="padding:18px 0">
         <div style="${label};margin-bottom:5px">Bill To</div>
         <div style="font-size:14px;font-weight:bold;color:#1e293b">${esc(billToName)}</div>
-        ${quote.lead?.contactName ? `<div style="font-size:13px;color:#475569">${esc(quote.lead.contactName)}</div>` : ''}
-        ${quote.lead?.email ? `<div style="font-size:13px;color:#475569">${noAutoLink(quote.lead.email)}</div>` : ''}
-        ${billToLocation ? `<div style="font-size:13px;color:#475569">${esc(billToLocation)}</div>` : ''}
-        ${quote.lead?.gstin ? `<div style="font-size:11px;font-family:monospace;color:#64748b;margin-top:2px">GSTIN: ${esc(quote.lead.gstin)}</div>` : ''}
+        ${!isExisting && quote.lead?.contactName ? `<div style="font-size:13px;color:#475569">${esc(quote.lead.contactName)}</div>` : ''}
+        ${(quote.lead?.email || metaEmail) ? `<div style="font-size:13px;color:#475569">${noAutoLink(quote.lead?.email || metaEmail!)}</div>` : ''}
+        ${isExisting ? [addrLine1, addrLine2, cityStateZip, addrCountry].filter(Boolean).map((l) => `<div style="font-size:13px;color:#475569">${esc(l!)}</div>`).join('') : (billToLocation ? `<div style="font-size:13px;color:#475569">${esc(billToLocation)}</div>` : '')}
+        ${(quote.lead?.gstin || metaGstin) ? `<div style="font-size:11px;font-family:monospace;color:#64748b;margin-top:2px">GSTIN: ${esc(quote.lead?.gstin || metaGstin!)}</div>` : ''}
       </div>
 
       <!-- Items -->
@@ -555,7 +660,7 @@ export class QuickQuotesService {
       where: { organizationId: quote.targetOrganizationId },
       select: {
         logoUrl: true, signatureImageUrl: true, legalName: true, displayName: true,
-        brandColor: true, pdfWatermark: true,
+        brandColor: true, pdfWatermark: true, pdfTemplate: true,
         addressLine1: true, addressLine2: true, city: true, state: true,
         postalCode: true, country: true, phone: true, email: true, website: true, gstin: true,
         bankName: true, bankAccountNumber: true, bankIfsc: true, bankAccountHolder: true,
@@ -566,6 +671,7 @@ export class QuickQuotesService {
     // Parse settingsOverrides — all flags default to true (opt-out model)
     const rawOv = (branding?.settingsOverrides ?? {}) as Record<string, unknown>;
     const ov = {
+      pdfTemplate:         (quote.pdfTemplate as string | null) ?? (branding?.pdfTemplate as string) ?? 'classic',
       logoSize:            (rawOv.logoSize as string)      ?? 'md',
       logoAlignment:       (rawOv.logoAlignment as string) ?? 'left',
       showCompanyName:     rawOv.showCompanyName     !== false,
@@ -579,14 +685,33 @@ export class QuickQuotesService {
       showBillToLocation:  rawOv.showBillToLocation   !== false,
       showItemDescription: rawOv.showItemDescription  !== false,
       showBillingMeta:     rawOv.showBillingMeta      !== false,
-      showQtyColumn:       rawOv.showQtyColumn        !== false,
-      showRateColumn:      rawOv.showRateColumn       !== false,
-      showSubtotalRow:     rawOv.showSubtotalRow      !== false,
+      showQtyColumn:            rawOv.showQtyColumn            !== false,
+      showRateColumn:           rawOv.showRateColumn           !== false,
+      showTableHorizontalLines: rawOv.showTableHorizontalLines !== false,
+      showTableVerticalLines:   rawOv.showTableVerticalLines   === true,
+      showSubtotalRow:          rawOv.showSubtotalRow          !== false,
       showGstRow:          rawOv.showGstRow           !== false,
       showDiscountRow:     rawOv.showDiscountRow      !== false,
       showPayToSection:    rawOv.showPayToSection     !== false,
       showTermsSection:    rawOv.showTermsSection     !== false,
       showNotesSection:    rawOv.showNotesSection     !== false,
+      // Label customizations
+      billToLabel:       (rawOv.billToLabel as string)       || 'BILL TO',
+      payToLabel:        (rawOv.payToLabel as string)        || 'PAY TO',
+      itemColumnLabel:   (rawOv.itemColumnLabel as string)   || 'ITEM',
+      qtyColumnLabel:    (rawOv.qtyColumnLabel as string)    || 'QTY',
+      rateColumnLabel:   (rawOv.rateColumnLabel as string)   || 'RATE',
+      amountColumnLabel: (rawOv.amountColumnLabel as string) || 'AMOUNT',
+      subtotalLabel:     (rawOv.subtotalLabel as string)     || 'Subtotal',
+      discountLabel:     (rawOv.discountLabel as string)     || 'Discount',
+      taxLabel:          (rawOv.taxLabel as string)          || 'Tax',
+      totalLabel:        (rawOv.totalLabel as string)        || 'Total',
+      termsLabel:        (rawOv.termsLabel as string)        || 'TERMS & CONDITIONS',
+      notesLabel:        (rawOv.notesLabel as string)        || 'NOTES',
+      signatureLabel:    (rawOv.signatureLabel as string)    || 'Authorised Signatory',
+      quoteNumberLabel:  (rawOv.quoteNumberLabel as string)  || 'Quote No.',
+      dateLabel:         (rawOv.dateLabel as string)          || 'Date',
+      validTillLabel:    (rawOv.validTillLabel as string)     || 'Valid Till',
     };
 
     // Apply date format from overrides
@@ -649,12 +774,31 @@ export class QuickQuotesService {
       }
     };
 
+    const orgName = quote.targetOrganization?.name ?? 'Excel Technologies';
+
     let page: PDFPage = doc.addPage([A4.w, A4.h]);
     decorate(page);
     let y = A4.h - M;
 
+    // Compute footer content upfront so we can reserve space at the bottom of every page
+    // and draw it at a fixed absolute position (never pushed to a new page by ensure()).
+    // 3-line compact footer: Company | Address + GSTIN | Contact + Website
+    const _addrFull = [
+      [branding?.addressLine1, branding?.addressLine2].filter(Boolean).join(', '),
+      [branding?.city, branding?.state, branding?.postalCode].filter(Boolean).join(', ')
+        + (branding?.country && branding.country !== 'India' ? `, ${branding.country}` : ''),
+    ].filter(Boolean).join(', ');
+    const footerLines = [
+      branding?.legalName || branding?.displayName || orgName,
+      [_addrFull, branding?.gstin ? `GSTIN: ${branding.gstin}` : ''].filter(Boolean).join('  |  '),
+      [branding?.phone && `Ph: ${branding.phone}`, branding?.email, branding?.website].filter(Boolean).join('  ·  '),
+    ].map((l) => l.trim()).filter(Boolean);
+    const footerH = footerLines.length > 1 ? footerLines.length * 10 + 10 : 0;
+    // Content must stay above this Y; footer zone lives between M and M+footerH
+    const CONTENT_BOTTOM = M + footerH;
+
     const ensure = (needed: number) => {
-      if (y - needed < M) { page = doc.addPage([A4.w, A4.h]); decorate(page); y = A4.h - M; }
+      if (y - needed < CONTENT_BOTTOM) { page = doc.addPage([A4.w, A4.h]); decorate(page); y = A4.h - M; }
     };
     const text = (s: string, x: number, size: number, f: PDFFont = font, color = dark) =>
       page.drawText(sane(s), { x, y, size, font: f, color });
@@ -682,55 +826,149 @@ export class QuickQuotesService {
       return lines.length ? lines : [''];
     };
 
-    const orgName = quote.targetOrganization?.name ?? 'Excel Technologies';
+    const logo = await embedImage(branding?.logoUrl);
 
-    // --- Header ---
-    // Right column (quote no / date / valid) — top-aligned, absolute y so the
-    // logo on the left can be any height without shifting it.
-    const headerTop = y;
+    // --- Header (template-specific) ---
+    const drawAt = (s: string, x: number, yy: number, size: number, f: PDFFont, color = dark) => {
+      page.drawText(sane(s), { x, y: yy, size, font: f, color });
+    };
     const drawRightAt = (s: string, yy: number, size: number, f: PDFFont, color = dark) => {
       const str = sane(s);
       page.drawText(str, { x: RIGHT - f.widthOfTextAtSize(str, size), y: yy, size, font: f, color });
     };
-    drawRightAt(quote.quoteNumber, headerTop - 2, 14, bold, brand);
-    drawRightAt(`Date: ${fmtDate(new Date(quote.quoteDate))}`, headerTop - 20, 10, font, grey);
-    drawRightAt(`Valid till: ${fmtDate(tokenExpiry)}`, headerTop - 34, 10, font, grey);
 
-    // Left column: logo (if PNG/JPEG) above the org name, else just the org name.
-    const logo = await embedImage(branding?.logoUrl);
-    if (logo) {
-      const scale = Math.min(200 / logo.width, logoMaxH / logo.height, 1);
-      const lw = logo.width * scale, lh = logo.height * scale;
-      page.drawImage(logo, { x: M, y: headerTop - lh, width: lw, height: lh });
-      y = headerTop - lh - 14;
-      if (ov.showCompanyName) { text(orgName, M, 14, bold); y -= 18; }
+    if (ov.pdfTemplate === 'modern') {
+      // Modern: full-width brand color header band
+      const bandH = 56;
+      page.drawRectangle({ x: 0, y: A4.h - 8 - bandH, width: A4.w, height: bandH, color: brand });
+      if (logo) {
+        const scale = Math.min(140 / logo.width, 36 / logo.height, 1);
+        const lw = logo.width * scale, lh = logo.height * scale;
+        page.drawImage(logo, { x: M, y: A4.h - 8 - bandH / 2 - lh / 2, width: lw, height: lh });
+      } else if (ov.showCompanyName) {
+        drawAt(orgName, M, A4.h - 8 - 32, 14, bold, onBrand);
+      }
+      const titleStr = sane(ov.documentTitle.toUpperCase());
+      const titleW = bold.widthOfTextAtSize(titleStr, 18);
+      drawAt(titleStr, RIGHT - titleW, A4.h - 8 - 32, 18, bold, onBrand);
+      y = A4.h - 8 - bandH - 18;
+      // Quote meta row below band
+      const headerTop = y;
+      drawAt(`${sane(ov.quoteNumberLabel)}: ${quote.quoteNumber}`, M, headerTop, 11, bold, brand);
+      drawRightAt(`${sane(ov.dateLabel)}: ${fmtDate(new Date(quote.quoteDate))}`, headerTop, 10, font, grey);
+      y -= 14;
+      drawRightAt(`${sane(ov.validTillLabel)}: ${fmtDate(tokenExpiry)}`, y, 10, font, grey);
+      y -= 20;
+      hr();
+      y -= 20;
+
+    } else if (ov.pdfTemplate === 'minimal') {
+      // Minimal: no fills, thin rules, large left-aligned title
+      const headerTop = y;
+      if (logo) {
+        const scale = Math.min(200 / logo.width, logoMaxH / logo.height, 1);
+        const lw = logo.width * scale, lh = logo.height * scale;
+        page.drawImage(logo, { x: M, y: headerTop - lh, width: lw, height: lh });
+        y = headerTop - lh - 10;
+        if (ov.showCompanyName) { text(orgName, M, 11, font, grey); y -= 14; }
+      } else {
+        if (ov.showCompanyName) { text(orgName, M, 13, bold); y -= 16; }
+      }
+      drawRightAt(`${sane(ov.quoteNumberLabel)}: ${quote.quoteNumber}`, headerTop - 2, 11, bold, grey);
+      drawRightAt(`${sane(ov.dateLabel)}: ${fmtDate(new Date(quote.quoteDate))}`, headerTop - 16, 9, font, grey);
+      drawRightAt(`${sane(ov.validTillLabel)}: ${fmtDate(tokenExpiry)}`, headerTop - 28, 9, font, grey);
+      y = Math.min(y, headerTop - 36);
+      hr();
+      y -= 14;
+      text(sane(ov.documentTitle.toUpperCase()), M, 20, bold, brand);
+      y -= 10;
+      // brand accent line under title
+      page.drawLine({ start: { x: M, y }, end: { x: M + bold.widthOfTextAtSize(sane(ov.documentTitle.toUpperCase()), 20), y }, thickness: 2, color: brand });
+      y -= 20;
+
+    } else if (ov.pdfTemplate === 'compact') {
+      // Compact: 2-column dense header — company info left | document details right
+      const headerTop = y;
+      if (logo) {
+        const scale = Math.min(120 / logo.width, 32 / logo.height, 1);
+        const lw = logo.width * scale, lh = logo.height * scale;
+        page.drawImage(logo, { x: M, y: headerTop - lh, width: lw, height: lh });
+        y = headerTop - lh - 6;
+      }
+      if (ov.showCompanyName) { text(orgName, M, 11, bold); y -= 13; }
+      const orgAddr = [branding?.addressLine1, branding?.city, branding?.state].filter(Boolean).join(', ');
+      if (orgAddr) { text(orgAddr, M, 9, font, grey); y -= 11; }
+      if (branding?.gstin) { text(`GSTIN: ${sane(branding.gstin)}`, M, 9, font, grey); y -= 11; }
+
+      // Right side: document title + meta
+      const titleStr = sane(ov.documentTitle.toUpperCase());
+      drawRightAt(titleStr, headerTop - 2, 14, bold, brand);
+      drawRightAt(`${sane(ov.quoteNumberLabel)}: ${quote.quoteNumber}`, headerTop - 18, 10, bold, grey);
+      drawRightAt(`${sane(ov.dateLabel)}: ${fmtDate(new Date(quote.quoteDate))}`, headerTop - 30, 9, font, grey);
+      drawRightAt(`${sane(ov.validTillLabel)}: ${fmtDate(tokenExpiry)}`, headerTop - 42, 9, font, grey);
+      y = Math.min(y, headerTop - 54);
+      hr();
+      y -= 20;
+
     } else {
-      if (ov.showCompanyName) { text(orgName, M, 20, bold); y -= 22; }
-    }
-    // Drop below whichever column is taller.
-    y = Math.min(y, headerTop - 44);
+      // Classic (default): brand bar on top, logo left, centered title
+      const headerTop = y;
+      drawRightAt(`${sane(ov.quoteNumberLabel)}: ${quote.quoteNumber}`, headerTop - 2, 14, bold, brand);
+      drawRightAt(`${sane(ov.dateLabel)}: ${fmtDate(new Date(quote.quoteDate))}`, headerTop - 20, 10, font, grey);
+      drawRightAt(`${sane(ov.validTillLabel)}: ${fmtDate(tokenExpiry)}`, headerTop - 34, 10, font, grey);
 
-    // Centered document title — use custom title, no artificial letter spacing
-    textC(sane(ov.documentTitle.toUpperCase()), 18, bold, brand);
-    y -= 12;
-    hr();
-    y -= 22;
+      if (logo) {
+        const scale = Math.min(200 / logo.width, logoMaxH / logo.height, 1);
+        const lw = logo.width * scale, lh = logo.height * scale;
+        page.drawImage(logo, { x: M, y: headerTop - lh, width: lw, height: lh });
+        y = headerTop - lh - 14;
+        if (ov.showCompanyName) { text(orgName, M, 14, bold); y -= 18; }
+      } else {
+        if (ov.showCompanyName) { text(orgName, M, 20, bold); y -= 22; }
+      }
+      y = Math.min(y, headerTop - 44);
+      textC(sane(ov.documentTitle.toUpperCase()), 18, bold, brand);
+      y -= 12;
+      hr();
+      y -= 16;
+    }
 
     // --- Bill To ---
-    text('BILL TO', M, 9, bold, brand);
+    const zohoMeta = await this.resolveZohoCustomerMeta(quote);
+    const isExisting = quote.customerType === 'existing';
+    const billToEmail  = isExisting ? (zohoMeta?.email as string | null) ?? null : quote.lead?.email ?? null;
+    const billToGstin  = isExisting ? (zohoMeta?.gstin as string | null) ?? null : quote.lead?.gstin ?? null;
+    const addr = (zohoMeta?.billing_address as Record<string, unknown> | null) ?? null;
+    const addrLine1    = sane((addr?.address  as string) || '');
+    const addrLine2    = sane((addr?.street2  as string) || '');
+    const cityStateZip = sane([addr?.city, addr?.state, addr?.zip].filter(Boolean).join(', '));
+    const addrCountry  = sane((addr?.country as string || '') !== 'India' ? (addr?.country as string || '') : '');
+
+    text(sane(ov.billToLabel.toUpperCase()), M, 9, bold, brand);
     y -= 15;
     text(quote.lead?.companyName || quote.zohoCustomerName || 'Customer', M, 13, bold);
     y -= 15;
-    for (const l of [
-      quote.lead?.contactName,
-      ov.showBillToEmail    ? quote.lead?.email : null,
-      ov.showBillToLocation ? [quote.lead?.city, quote.lead?.state].filter(Boolean).join(', ') : null,
-      ov.showBillToGstin    ? (quote.lead?.gstin ? `GSTIN: ${quote.lead.gstin}` : '') : null,
-    ].filter(Boolean) as string[]) {
+
+    const billToLines: (string | null | undefined)[] = [
+      !isExisting ? quote.lead?.contactName : null,
+      ov.showBillToEmail ? billToEmail : null,
+    ];
+    if (ov.showBillToLocation) {
+      if (isExisting) {
+        billToLines.push(addrLine1 || null, addrLine2 || null, cityStateZip || null, addrCountry || null);
+      } else {
+        billToLines.push([quote.lead?.city, quote.lead?.state].filter(Boolean).join(', ') || null);
+      }
+    }
+    if (ov.showBillToGstin) {
+      billToLines.push(billToGstin ? `GSTIN: ${sane(billToGstin)}` : null);
+    }
+
+    for (const l of billToLines.filter((l) => l && l.trim()) as string[]) {
       text(l, M, 11, font, grey);
       y -= 14;
     }
-    y -= 12;
+    y -= 6;
 
     // --- Items header (brand-colored band) ---
     // Build column positions right-to-left based on visible columns
@@ -743,11 +981,31 @@ export class QuickQuotesService {
     ensure(34);
     page.drawRectangle({ x: M - 8, y: y - 8, width: RIGHT - M + 16, height: 26, color: brand });
     text('#', M, 10, bold, onBrand);
-    text('ITEM', M + 22, 10, bold, onBrand);
-    if (ov.showQtyColumn)  textR('QTY',    qtyR,  10, bold, onBrand);
-    if (ov.showRateColumn) textR('RATE',   rateR, 10, bold, onBrand);
-    textR('AMOUNT', amtR, 10, bold, onBrand);
+    text(sane(ov.itemColumnLabel), M + 22, 10, bold, onBrand);
+    if (ov.showQtyColumn)  textR(sane(ov.qtyColumnLabel),    qtyR,  10, bold, onBrand);
+    if (ov.showRateColumn) textR(sane(ov.rateColumnLabel),   rateR, 10, bold, onBrand);
+    textR(sane(ov.amountColumnLabel), amtR, 10, bold, onBrand);
+    // Vertical separators within the header band
+    if (ov.showTableVerticalLines) {
+      const bandBottom = y - 8, bandTop = y - 8 + 26;
+      const hdrSeps: number[] = [M + 20];
+      if (ov.showQtyColumn)  hdrSeps.push(qtyR - 60);
+      if (ov.showRateColumn) hdrSeps.push(rateR - 72);
+      hdrSeps.push(amtR - 78);
+      for (const vx of hdrSeps) {
+        page.drawLine({ start: { x: vx, y: bandBottom }, end: { x: vx, y: bandTop }, thickness: 0.5, color: onBrand, opacity: 0.5 });
+      }
+    }
     y -= 26;
+
+    // Column separator X positions for rows
+    const rowVSeps: number[] = [];
+    if (ov.showTableVerticalLines) {
+      rowVSeps.push(M + 20);
+      if (ov.showQtyColumn)  rowVSeps.push(qtyR - 60);
+      if (ov.showRateColumn) rowVSeps.push(rateR - 72);
+      rowVSeps.push(amtR - 78);
+    }
 
     // --- Item rows ---
     quote.items.forEach((item, i) => {
@@ -782,19 +1040,28 @@ export class QuickQuotesService {
       nameLines.forEach((l) => { text(l, M + 22, 12, bold); y -= 15; });
       // extra lines
       extra.forEach((l) => { text(l, M + 22, 10, font, grey); y -= 12; });
-      // divider
       y -= 4;
-      page.drawLine({ start: { x: M, y }, end: { x: RIGHT, y }, thickness: 0.5, color: line });
-      y -= 14;
-      void rowTop;
+      const rowBottom = y;
+      // Horizontal divider
+      if (ov.showTableHorizontalLines) {
+        page.drawLine({ start: { x: M, y }, end: { x: RIGHT, y }, thickness: 0.5, color: line });
+      }
+      // Vertical column separators
+      if (rowVSeps.length > 0) {
+        for (const vx of rowVSeps) {
+          page.drawLine({ start: { x: vx, y: rowBottom }, end: { x: vx, y: rowTop + 12 }, thickness: 0.5, color: line });
+        }
+      }
+      y -= 10;
+      void rowBottom;
     });
 
     // --- Totals (tinted card, Total value in brand color) ---
     const totRows: Array<{ label: string; value: string; big?: boolean }> = [
-      ...(ov.showSubtotalRow ? [{ label: 'Subtotal', value: money(quote.subtotal) }] : []),
-      ...(ov.showDiscountRow && Number(quote.discountAmount) > 0 ? [{ label: 'Discount', value: `-${money(quote.discountAmount)}` }] : []),
-      ...(ov.showGstRow ? [{ label: 'GST', value: money(quote.taxAmount) }] : []),
-      { label: 'Total', value: money(quote.totalAmount), big: true },
+      ...(ov.showSubtotalRow ? [{ label: ov.subtotalLabel, value: money(quote.subtotal) }] : []),
+      ...(ov.showDiscountRow && Number(quote.discountAmount) > 0 ? [{ label: ov.discountLabel, value: `-${money(quote.discountAmount)}` }] : []),
+      ...(ov.showGstRow ? [{ label: ov.taxLabel, value: money(quote.taxAmount) }] : []),
+      { label: ov.totalLabel, value: money(quote.totalAmount), big: true },
     ];
     const panelX = 340;
     const panelH = totRows.reduce((h, r) => h + (r.big ? 24 : 16), 0) + 18;
@@ -812,19 +1079,7 @@ export class QuickQuotesService {
     }
     y -= 10;
 
-    // --- Notes / Terms ---
-    const block = (title: string, body: string) => {
-      const lines = body.split(/\r?\n/).flatMap((ln) => wrap(ln, font, 10, RIGHT - M));
-      ensure(20 + lines.length * 12);
-      text(title, M, 9, bold, grey);
-      y -= 14;
-      lines.forEach((l) => { text(l, M, 10, font, grey); y -= 12; });
-      y -= 10;
-    };
-    if (ov.showNotesSection && quote.notesToCustomer) block('NOTES', quote.notesToCustomer);
-    if (ov.showTermsSection && quote.termsAndConditions) block('TERMS & CONDITIONS', quote.termsAndConditions);
-
-    // --- Pay To (bank details, left) · signature + Authorised Signatory (right) ---
+    // --- Pay To (left) · Signature (right) — placed right below totals ---
     const sig = ov.showSignatureSection ? await embedImage(branding?.signatureImageUrl) : null;
     const bankLines = ov.showPayToSection ? [
       branding?.bankAccountHolder,
@@ -833,12 +1088,12 @@ export class QuickQuotesService {
       branding?.bankIfsc ? `IFSC: ${branding.bankIfsc}` : '',
     ].filter(Boolean) as string[] : [];
     if (bankLines.length || sig) {
-      ensure(110);
-      y -= 14;
+      ensure(80);
+      y -= 10;
       const blockTop = y;
       let leftY = blockTop;
       if (bankLines.length) {
-        page.drawText('PAY TO', { x: M, y: leftY, size: 9, font: bold, color: brand });
+        page.drawText(sane(ov.payToLabel.toUpperCase()), { x: M, y: leftY, size: 9, font: bold, color: brand });
         leftY -= 14;
         bankLines.forEach((l, i) => {
           page.drawText(sane(l), { x: M, y: leftY, size: 10, font: i === 0 ? bold : font, color: i === 0 ? dark : grey });
@@ -852,7 +1107,7 @@ export class QuickQuotesService {
         page.drawImage(sig, { x: RIGHT - sw, y: rightY - sh + 8, width: sw, height: sh });
         rightY -= sh + 6;
       }
-      const asLbl = 'Authorised Signatory';
+      const asLbl = sane(ov.signatureLabel);
       page.drawText(asLbl, { x: RIGHT - font.widthOfTextAtSize(asLbl, 9), y: rightY, size: 9, font, color: grey });
       rightY -= 12;
       const orgStr = sane(orgName);
@@ -861,21 +1116,41 @@ export class QuickQuotesService {
       y = Math.min(leftY, rightY) - 6;
     }
 
-    // --- Company address footer (centered at the bottom) ---
-    const footerLines = [
-      branding?.legalName || branding?.displayName || orgName,
-      [branding?.addressLine1, branding?.addressLine2].filter(Boolean).join(', '),
-      [branding?.city, branding?.state, branding?.postalCode].filter(Boolean).join(', ')
-        + (branding?.country ? `, ${branding.country}` : ''),
-      [branding?.phone && `Ph: ${branding.phone}`, branding?.email, branding?.website].filter(Boolean).join('  ·  '),
-      branding?.gstin ? `GSTIN: ${branding.gstin}` : '',
-    ].map((l) => l.trim()).filter(Boolean);
-    if (footerLines.length > 1) {
-      ensure(footerLines.length * 12 + 16);
-      y -= 12;
-      page.drawLine({ start: { x: M, y }, end: { x: RIGHT, y }, thickness: 0.5, color: line });
+    // --- Notes / Terms (after pay-to/sig, shifted up naturally) ---
+    const block = (title: string, body: string) => {
+      const lines = body.split(/\r?\n/).flatMap((ln) => wrap(ln, font, 10, RIGHT - M));
+      ensure(20 + lines.length * 12);
+      text(title, M, 9, bold, grey);
       y -= 14;
-      footerLines.forEach((l, i) => { textC(l, i === 0 ? 10 : 9, i === 0 ? bold : font, grey); y -= 12; });
+      lines.forEach((l) => { text(l, M, 10, font, grey); y -= 12; });
+      y -= 8;
+    };
+    if (ov.showNotesSection && quote.notesToCustomer) block(sane(ov.notesLabel.toUpperCase()), quote.notesToCustomer);
+    if (ov.showTermsSection && quote.termsAndConditions) block(sane(ov.termsLabel.toUpperCase()), quote.termsAndConditions);
+
+    // --- Footer: fixed absolute position at the bottom of EVERY page ---
+    // Drawn after all content so it appears on page 1 even when content overflows to page 2.
+    const allPages = doc.getPages();
+    const totalPages = allPages.length;
+    for (let pi = 0; pi < totalPages; pi++) {
+      const p = allPages[pi];
+      if (footerLines.length > 1) {
+        const dividerY = M + footerH - 2;
+        p.drawLine({ start: { x: M, y: dividerY }, end: { x: RIGHT, y: dividerY }, thickness: 0.5, color: line });
+        let fy = dividerY - 11;
+        footerLines.forEach((fl, i) => {
+          const fnt = i === 0 ? bold : font;
+          const sz = i === 0 ? 10 : 9;
+          const lw = fnt.widthOfTextAtSize(sane(fl), sz);
+          p.drawText(sane(fl), { x: (A4.w - lw) / 2, y: fy, size: sz, font: fnt, color: grey });
+          fy -= 10;
+        });
+      }
+      if (totalPages > 1) {
+        const pgStr = `Page ${pi + 1} of ${totalPages}`;
+        const pgW = font.widthOfTextAtSize(pgStr, 8);
+        p.drawText(pgStr, { x: (A4.w - pgW) / 2, y: M - 18, size: 8, font, color: grey });
+      }
     }
 
     const bytes = await doc.save();

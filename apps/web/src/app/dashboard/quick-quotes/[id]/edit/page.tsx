@@ -39,6 +39,7 @@ interface Quote {
   termsAndConditions: string | null;
   notesToCustomer: string | null;
   internalNotes: string | null;
+  pdfTemplate: string | null;
   items: QuoteItem[];
   lead: { id: string; companyName: string; contactName: string | null; email: string; phone: string | null } | null;
   zohoCustomerId: string | null;
@@ -86,6 +87,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
     notesToCustomer: quote.notesToCustomer,
     termsAndConditions: quote.termsAndConditions,
     internalNotes: quote.internalNotes,
+    pdfTemplate: quote.pdfTemplate,
     items: quote.items
       .sort((a, b) => a.lineOrder - b.lineOrder)
       .map((i) => ({

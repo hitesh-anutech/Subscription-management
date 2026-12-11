@@ -575,7 +575,11 @@ model QuickQuote {
   /// User's choice at Convert time: 'create_now' | 'later' | 'never' (null = pre-feature; treated as 'later')
   subscriptionDecision            String?   @map("subscription_decision") @db.VarChar(20)
 
+  // Customer address snapshot (existing-customer quotes — copied from ZohoCache at creation)
+  zohoCustomerMeta                Json?     @map("zoho_customer_meta")
+
   // PDF
+  pdfTemplate                     String?   @map("pdf_template") @db.VarChar(20)
   pdfStoragePath                  String?   @map("pdf_storage_path")
   pdfGeneratedAt                  DateTime? @map("pdf_generated_at") @db.Timestamptz
 

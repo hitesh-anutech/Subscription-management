@@ -36,6 +36,7 @@ export async function createQuoteAction(_prev: { error?: string } | null, formDa
     terms_and_conditions:   formData.get('terms_and_conditions')   || undefined,
     notes_to_customer:      formData.get('notes_to_customer')      || undefined,
     internal_notes:         formData.get('internal_notes')         || undefined,
+    pdf_template:           formData.get('pdf_template')           || undefined,
     items,
   };
 
@@ -72,6 +73,7 @@ export async function updateQuoteAction(id: string, _prev: { error?: string } | 
     terms_and_conditions: formData.get('terms_and_conditions') || undefined,
     notes_to_customer:    formData.get('notes_to_customer')    || undefined,
     internal_notes:       formData.get('internal_notes')       || undefined,
+    pdf_template:         formData.get('pdf_template')         || undefined,
     items,
   };
 

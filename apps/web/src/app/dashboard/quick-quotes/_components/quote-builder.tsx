@@ -97,6 +97,7 @@ export interface EditQuote {
   notesToCustomer?: string | null;
   termsAndConditions?: string | null;
   internalNotes?: string | null;
+  pdfTemplate?: string | null;
   items: LineItem[];
 }
 
@@ -169,8 +170,9 @@ export function QuoteBuilder({
   const [custAddress3, setCustAddress3] = useState('');
   const [custCity,     setCustCity]     = useState('');
   const [custPostal,   setCustPostal]   = useState('');
-  const [quoteDate,   setQuoteDate]   = useState(editQuote?.quoteDate?.split('T')[0] ?? today);
-  const [expiryDate,  setExpiryDate]  = useState(editQuote?.expiryDate?.split('T')[0] ?? plus15);
+  const [quoteDate,    setQuoteDate]    = useState(editQuote?.quoteDate?.split('T')[0] ?? today);
+  const [expiryDate,   setExpiryDate]   = useState(editQuote?.expiryDate?.split('T')[0] ?? plus15);
+  const [pdfTemplate,  setPdfTemplate]  = useState(editQuote?.pdfTemplate ?? '');
   const [creatingLead, setCreatingLead] = useState(false);
   const [leadFormError, setLeadFormError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -299,6 +301,7 @@ export function QuoteBuilder({
       <input type="hidden" name="quote_date" value={quoteDate} />
       <input type="hidden" name="expiry_date" value={expiryDate} />
       <input type="hidden" name="validity_days" value={editQuote?.validityDays ?? 15} />
+      <input type="hidden" name="pdf_template" value={pdfTemplate} />
       <input type="hidden" name="is_intra_state" value="true" />
       <input type="hidden" name="cgst_rate" value="9" />
       <input type="hidden" name="sgst_rate" value="9" />
@@ -577,6 +580,36 @@ export function QuoteBuilder({
             </label>
             <input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} disabled={isEdit}
               className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${isEdit ? 'bg-slate-50 text-slate-500' : ''}`} />
+          </div>
+        </div>
+
+        {/* Row 3 — PDF Template picker */}
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-2">
+            PDF Template
+            <span className="ml-1 font-normal text-slate-400">(blank = org default use hoga)</span>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {[
+              { value: '', label: 'Org Default', icon: '⚙️' },
+              { value: 'classic', label: 'Classic', icon: '📄' },
+              { value: 'modern', label: 'Modern', icon: '🎨' },
+              { value: 'minimal', label: 'Minimal', icon: '✦' },
+              { value: 'compact', label: 'Compact', icon: '▦' },
+            ].map((t) => (
+              <button
+                key={t.value}
+                type="button"
+                onClick={() => setPdfTemplate(t.value)}
+                className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
+                  pdfTemplate === t.value
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                    : 'bg-white text-slate-600 border-slate-300 hover:border-blue-400 hover:text-blue-600'
+                }`}
+              >
+                {t.icon} {t.label}
+              </button>
+            ))}
           </div>
         </div>
 

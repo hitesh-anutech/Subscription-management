@@ -1209,6 +1209,64 @@ export class ZohoService {
   }
 
   /**
+   * Lightweight: ensures the ZohoCache row for a customer has the full contact
+   * data (billing_address, etc.) by doing a live Zoho API fetch if needed.
+   * Returns { email, phone, gstin, billing_address } suitable for a quote snapshot.
+   * Non-throwing — on any failure returns whatever is in cache.
+   */
+  async fetchContactFull(orgId: string, zohoId: string): Promise<{
+    email: string | null;
+    phone: string | null;
+    gstin: string | null;
+    billing_address: Record<string, unknown> | null;
+  } | null> {
+    const customer = await this.prisma.zohoCache.findUnique({
+      where: { uq_zoho_cache_entity: { organizationId: orgId, entityType: 'customer', zohoId } },
+    });
+    if (!customer) return null;
+
+    const extra = (customer.extra ?? {}) as Record<string, unknown>;
+    const hasFull = !!extra.billing_address;
+    const ageMs = Date.now() - new Date(customer.lastSyncedAt).getTime();
+
+    if (!hasFull || ageMs > ZohoService.CONTACT_TTL_MS) {
+      try {
+        const client = await this.clientFor(orgId);
+        const resp = await client.get<{ contact?: Record<string, unknown> }>(`/contacts/${zohoId}`);
+        const full = resp.contact;
+        if (full) {
+          const merged = {
+            displayName: (full.contact_name as string) ?? customer.displayName,
+            email:       (full.email as string) || customer.email,
+            phone:       (full.phone as string) || (full.mobile as string) || customer.phone,
+            gstin:       (full.gst_no as string) ?? customer.gstin,
+          };
+          await this.prisma.zohoCache.update({
+            where: { uq_zoho_cache_entity: { organizationId: orgId, entityType: 'customer', zohoId } },
+            data: { ...merged, extra: full as Prisma.InputJsonValue, lastSyncedAt: new Date() },
+          }).catch((e) => this.logger.warn(`Contact cache write failed for ${zohoId}: ${String(e)}`));
+
+          return {
+            email: merged.email ?? null,
+            phone: merged.phone ?? null,
+            gstin: merged.gstin ?? null,
+            billing_address: (full.billing_address as Record<string, unknown>) ?? null,
+          };
+        }
+      } catch (err) {
+        this.logger.warn(`fetchContactFull failed for ${zohoId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    return {
+      email: customer.email ?? null,
+      phone: customer.phone ?? null,
+      gstin: customer.gstin ?? null,
+      billing_address: (extra.billing_address as Record<string, unknown>) ?? null,
+    };
+  }
+
+  /**
    * Customer detail: the cached Zoho customer + all app records linked to it
    * (by zohoCustomerId) — subscriptions, domains, quotes. Customer is the Zoho
    * master; we just surface what the app knows about them.

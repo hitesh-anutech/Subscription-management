@@ -1,5 +1,5 @@
 import {
-  IsArray, IsBoolean, IsEmail, IsEnum, IsInt, IsNumber,
+  IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsNumber,
   IsOptional, IsString, IsUUID, MaxLength, Min, ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -128,6 +128,9 @@ export class CreateQuickQuoteDto {
 
   @IsString() @IsOptional()
   internal_notes?: string;
+
+  @IsString() @IsOptional() @IsIn(['classic', 'modern', 'minimal', 'compact'])
+  pdf_template?: string;
 }
 
 export class UpdateQuickQuoteDto {
@@ -157,6 +160,9 @@ export class UpdateQuickQuoteDto {
 
   @IsString() @IsOptional()
   internal_notes?: string;
+
+  @IsString() @IsOptional() @IsIn(['classic', 'modern', 'minimal', 'compact'])
+  pdf_template?: string;
 }
 
 export class SendQuoteDto {
