@@ -56,12 +56,31 @@ type PdfOverrides = {
   showBillingMeta?: boolean;
   showQtyColumn?: boolean;
   showRateColumn?: boolean;
+  showTableHorizontalLines?: boolean;
+  showTableVerticalLines?: boolean;
   showSubtotalRow?: boolean;
   showGstRow?: boolean;
   showDiscountRow?: boolean;
   showPayToSection?: boolean;
   showTermsSection?: boolean;
   showNotesSection?: boolean;
+  // Label customization
+  billToLabel?: string;
+  payToLabel?: string;
+  itemColumnLabel?: string;
+  qtyColumnLabel?: string;
+  rateColumnLabel?: string;
+  amountColumnLabel?: string;
+  subtotalLabel?: string;
+  discountLabel?: string;
+  taxLabel?: string;
+  totalLabel?: string;
+  termsLabel?: string;
+  notesLabel?: string;
+  signatureLabel?: string;
+  quoteNumberLabel?: string;
+  dateLabel?: string;
+  validTillLabel?: string;
 };
 
 const DEFAULT_OVERRIDES: Required<PdfOverrides> = {
@@ -80,19 +99,99 @@ const DEFAULT_OVERRIDES: Required<PdfOverrides> = {
   showBillingMeta: true,
   showQtyColumn: true,
   showRateColumn: true,
+  showTableHorizontalLines: true,
+  showTableVerticalLines: false,
   showSubtotalRow: true,
   showGstRow: true,
   showDiscountRow: true,
   showPayToSection: true,
   showTermsSection: true,
   showNotesSection: true,
+  billToLabel: 'BILL TO',
+  payToLabel: 'PAY TO',
+  itemColumnLabel: 'ITEM',
+  qtyColumnLabel: 'QTY',
+  rateColumnLabel: 'RATE',
+  amountColumnLabel: 'AMOUNT',
+  subtotalLabel: 'Subtotal',
+  discountLabel: 'Discount',
+  taxLabel: 'Tax',
+  totalLabel: 'Total',
+  termsLabel: 'Terms & Conditions',
+  notesLabel: 'Note',
+  signatureLabel: 'Authorised Signatory',
+  quoteNumberLabel: 'Quote No.',
+  dateLabel: 'Date',
+  validTillLabel: 'Valid Till',
 };
 
-const PDF_TEMPLATES = [
-  { value: 'modern', label: 'Modern', desc: 'Clean sans-serif, colored header' },
-  { value: 'classic', label: 'Classic', desc: 'Traditional business style' },
-  { value: 'minimal', label: 'Minimal', desc: 'Minimal borders and lines' },
-  { value: 'compact', label: 'Compact', desc: 'Dense layout, space-efficient' },
+const PDF_TEMPLATES: { value: string; label: string; desc: string; preview: React.ReactNode }[] = [
+  {
+    value: 'classic', label: 'Classic', desc: 'Logo · centered title · clean layout',
+    preview: (
+      <div className="w-full h-14 bg-white border border-slate-200 rounded overflow-hidden text-[4px] leading-none select-none">
+        <div className="h-1 bg-current opacity-80" />
+        <div className="flex justify-between px-1.5 pt-1 pb-0.5">
+          <div className="w-5 h-2 bg-slate-300 rounded-sm" />
+          <div className="text-right space-y-0.5"><div className="w-7 h-1 bg-slate-200 rounded" /><div className="w-5 h-1 bg-slate-100 rounded" /></div>
+        </div>
+        <div className="text-center font-bold tracking-widest py-0.5 opacity-70 text-[5px]">QUOTATION</div>
+        <div className="flex gap-1 px-1.5">
+          <div className="flex-1 space-y-0.5"><div className="w-6 h-1 bg-current opacity-50 rounded" /><div className="w-10 h-1 bg-slate-200 rounded" /><div className="w-8 h-1 bg-slate-100 rounded" /></div>
+          <div className="text-right space-y-0.5"><div className="w-8 h-1 bg-slate-200 rounded" /><div className="w-6 h-1 bg-slate-100 rounded" /></div>
+        </div>
+        <div className="mt-1 mx-1.5 h-1.5 bg-current opacity-70 rounded-sm" />
+      </div>
+    ),
+  },
+  {
+    value: 'modern', label: 'Modern', desc: 'Full-width color band · bold style',
+    preview: (
+      <div className="w-full h-14 bg-white border border-slate-200 rounded overflow-hidden text-[4px] leading-none select-none">
+        <div className="h-5 bg-current opacity-80 flex items-center justify-between px-1.5">
+          <div className="text-white font-bold text-[5px] opacity-100">Company</div>
+          <div className="text-white font-bold text-[5px] opacity-80">QUOTATION</div>
+        </div>
+        <div className="mx-1.5 mt-1 p-1 bg-slate-50 border border-slate-200 rounded-sm flex justify-between">
+          <div className="space-y-0.5"><div className="w-6 h-1 bg-current opacity-50 rounded" /><div className="w-10 h-1 bg-slate-200 rounded" /></div>
+          <div className="text-right space-y-0.5"><div className="w-7 h-1 bg-slate-200 rounded" /><div className="w-5 h-1 bg-slate-100 rounded" /></div>
+        </div>
+        <div className="mt-1 mx-1.5 h-1.5 bg-current opacity-70 rounded-sm" />
+      </div>
+    ),
+  },
+  {
+    value: 'minimal', label: 'Minimal', desc: 'No color fills · clean typography',
+    preview: (
+      <div className="w-full h-14 bg-white border border-slate-200 rounded overflow-hidden text-[4px] leading-none select-none">
+        <div className="flex items-start gap-1 px-1.5 pt-1.5">
+          <div className="w-5 h-3 bg-slate-300 rounded-sm" />
+          <div className="flex-1 space-y-0.5 mt-0.5"><div className="w-10 h-1 bg-slate-700 rounded" /><div className="w-7 h-1 bg-slate-300 rounded" /></div>
+        </div>
+        <div className="mx-1.5 my-1 border-t border-slate-300" />
+        <div className="px-1.5 font-bold text-[5px] opacity-70">QUOTATION</div>
+        <div className="flex gap-1 px-1.5 mt-0.5">
+          <div className="border-l-2 border-current pl-1 space-y-0.5 opacity-80"><div className="w-7 h-1 bg-slate-700 rounded" /><div className="w-9 h-1 bg-slate-200 rounded" /></div>
+          <div className="ml-auto space-y-0.5 text-right"><div className="w-7 h-1 bg-slate-200 rounded" /><div className="w-5 h-1 bg-slate-100 rounded" /></div>
+        </div>
+        <div className="mt-1 mx-1.5 h-1 bg-slate-700 opacity-20 rounded-sm" />
+      </div>
+    ),
+  },
+  {
+    value: 'compact', label: 'Compact', desc: '2-column header · space-efficient',
+    preview: (
+      <div className="w-full h-14 bg-white border border-slate-200 rounded overflow-hidden text-[4px] leading-none select-none">
+        <div className="flex gap-1 px-1.5 pt-1">
+          <div className="flex-1 space-y-0.5"><div className="w-10 h-1.5 bg-slate-700 rounded" /><div className="w-8 h-1 bg-slate-300 rounded" /><div className="w-6 h-1 bg-slate-200 rounded" /></div>
+          <div className="text-right space-y-0.5"><div className="w-8 h-1.5 bg-current opacity-70 rounded" /><div className="w-9 h-1 bg-slate-200 rounded" /><div className="w-6 h-1 bg-slate-100 rounded" /></div>
+        </div>
+        <div className="mx-1.5 my-1 border-t border-slate-300" />
+        <div className="px-1.5 space-y-0.5"><div className="w-5 h-1 bg-current opacity-50 rounded" /><div className="w-11 h-1 bg-slate-700 rounded" /><div className="w-8 h-1 bg-slate-200 rounded" /></div>
+        <div className="mt-1 mx-1.5 h-1.5 bg-current opacity-70 rounded-sm" />
+      </div>
+    ),
+  },
 ];
 
 const WATERMARKS = [
@@ -255,17 +354,22 @@ export function BrandingForm({ orgId, orgName, settings: init }: Props) {
           <label className={label}>PDF Template</label>
           <div className="grid grid-cols-4 gap-3">
             {PDF_TEMPLATES.map((t) => (
-              <label key={t.value} className="cursor-pointer">
+              <label key={t.value} className="cursor-pointer group">
                 <input
                   type="radio"
                   name="pdfTemplate"
                   value={t.value}
-                  defaultChecked={(s.pdfTemplate ?? 'modern') === t.value}
+                  defaultChecked={(s.pdfTemplate ?? 'classic') === t.value}
                   className="sr-only peer"
                 />
-                <div className="border-2 rounded-lg p-3 text-center peer-checked:border-blue-500 peer-checked:bg-blue-50 hover:border-slate-400 transition-colors">
-                  <div className="text-sm font-semibold text-slate-800">{t.label}</div>
-                  <div className="text-xs text-slate-500 mt-0.5">{t.desc}</div>
+                <div className="border-2 border-slate-200 rounded-xl overflow-hidden peer-checked:border-blue-500 peer-checked:ring-2 peer-checked:ring-blue-200 hover:border-slate-400 group-hover:shadow-md transition-all">
+                  <div style={{ color: s.brandColor ?? '#1F2937' }}>
+                    {t.preview}
+                  </div>
+                  <div className="px-2.5 py-2 border-t border-slate-100 bg-slate-50">
+                    <div className="text-xs font-semibold text-slate-800">{t.label}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">{t.desc}</div>
+                  </div>
                 </div>
               </label>
             ))}
@@ -552,6 +656,8 @@ export function BrandingForm({ orgId, orgName, settings: init }: Props) {
             <ToggleRow checked={overrides.showBillingMeta !== false} onChange={v => setOpt('showBillingMeta', v)} label="Show billing cycle & domain" desc="monthly · domain.com line" />
             <ToggleRow checked={overrides.showQtyColumn !== false} onChange={v => setOpt('showQtyColumn', v)} label="Show Qty column" />
             <ToggleRow checked={overrides.showRateColumn !== false} onChange={v => setOpt('showRateColumn', v)} label="Show Rate column" />
+            <ToggleRow checked={overrides.showTableHorizontalLines !== false} onChange={v => setOpt('showTableHorizontalLines', v)} label="Horizontal lines" desc="Rows के बीच horizontal divider lines" />
+            <ToggleRow checked={overrides.showTableVerticalLines === true} onChange={v => setOpt('showTableVerticalLines', v)} label="Vertical lines" desc="Columns के बीच vertical separator lines" />
           </div>
         </div>
 
@@ -580,7 +686,193 @@ export function BrandingForm({ orgId, orgName, settings: init }: Props) {
         </div>
       </div>
 
-      {/* 5. Bank Details */}
+      {/* 5. Label Customization */}
+      <div className={section}>
+        <div>
+          <h2 className="text-base font-semibold text-slate-800">Label Customization</h2>
+          <p className="text-xs text-slate-500 mt-0.5">Change the text shown on column headers, section titles, and totals in your Quote PDF and print page.</p>
+        </div>
+
+        <div className="space-y-4">
+          <p className={groupLabel}>Section Headings</p>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className={label}>Bill To Label</label>
+              <input
+                type="text"
+                placeholder="BILL TO"
+                value={overrides.billToLabel ?? 'BILL TO'}
+                onChange={e => setOpt('billToLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Pay To Label</label>
+              <input
+                type="text"
+                placeholder="PAY TO"
+                value={overrides.payToLabel ?? 'PAY TO'}
+                onChange={e => setOpt('payToLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Terms Label</label>
+              <input
+                type="text"
+                placeholder="Terms & Conditions"
+                value={overrides.termsLabel ?? 'Terms & Conditions'}
+                onChange={e => setOpt('termsLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Notes Label</label>
+              <input
+                type="text"
+                placeholder="Note"
+                value={overrides.notesLabel ?? 'Note'}
+                onChange={e => setOpt('notesLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Signature Label</label>
+              <input
+                type="text"
+                placeholder="Authorised Signatory"
+                value={overrides.signatureLabel ?? 'Authorised Signatory'}
+                onChange={e => setOpt('signatureLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+          </div>
+
+          <p className={groupLabel}>Document Meta Labels</p>
+          <div className="grid grid-cols-3 gap-4">
+            <div>
+              <label className={label}>Quote Number Label</label>
+              <input
+                type="text"
+                placeholder="Quote No."
+                value={overrides.quoteNumberLabel ?? 'Quote No.'}
+                onChange={e => setOpt('quoteNumberLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Date Label</label>
+              <input
+                type="text"
+                placeholder="Date"
+                value={overrides.dateLabel ?? 'Date'}
+                onChange={e => setOpt('dateLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Valid Till Label</label>
+              <input
+                type="text"
+                placeholder="Valid Till"
+                value={overrides.validTillLabel ?? 'Valid Till'}
+                onChange={e => setOpt('validTillLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+          </div>
+
+          <p className={groupLabel}>Table Column Headers</p>
+          <div className="grid grid-cols-4 gap-4">
+            <div>
+              <label className={label}>Item Column</label>
+              <input
+                type="text"
+                placeholder="ITEM"
+                value={overrides.itemColumnLabel ?? 'ITEM'}
+                onChange={e => setOpt('itemColumnLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Qty Column</label>
+              <input
+                type="text"
+                placeholder="QTY"
+                value={overrides.qtyColumnLabel ?? 'QTY'}
+                onChange={e => setOpt('qtyColumnLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Rate Column</label>
+              <input
+                type="text"
+                placeholder="RATE"
+                value={overrides.rateColumnLabel ?? 'RATE'}
+                onChange={e => setOpt('rateColumnLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Amount Column</label>
+              <input
+                type="text"
+                placeholder="AMOUNT"
+                value={overrides.amountColumnLabel ?? 'AMOUNT'}
+                onChange={e => setOpt('amountColumnLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+          </div>
+
+          <p className={groupLabel}>Totals Section</p>
+          <div className="grid grid-cols-3 gap-4">
+            <div>
+              <label className={label}>Subtotal</label>
+              <input
+                type="text"
+                placeholder="Subtotal"
+                value={overrides.subtotalLabel ?? 'Subtotal'}
+                onChange={e => setOpt('subtotalLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Discount</label>
+              <input
+                type="text"
+                placeholder="Discount"
+                value={overrides.discountLabel ?? 'Discount'}
+                onChange={e => setOpt('discountLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Tax</label>
+              <input
+                type="text"
+                placeholder="Tax"
+                value={overrides.taxLabel ?? 'Tax'}
+                onChange={e => setOpt('taxLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+            <div>
+              <label className={label}>Total</label>
+              <input
+                type="text"
+                placeholder="Total"
+                value={overrides.totalLabel ?? 'Total'}
+                onChange={e => setOpt('totalLabel', e.target.value)}
+                className={inp}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 6. Bank Details */}
       <div className={section}>
         <h2 className="text-base font-semibold text-slate-800">Bank Details (for PDF footer)</h2>
         <div className="grid grid-cols-2 gap-4">
