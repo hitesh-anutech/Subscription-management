@@ -141,6 +141,14 @@ export function EditSubscriptionButton(props: Props) {
                 />
                 <input type="hidden" name="zoho_item_id"   value={selectedItem.id} />
                 <input type="hidden" name="zoho_item_name" value={selectedItem.name} />
+                {selectedItem.id && (
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Zoho Item ID: <span className="font-mono text-slate-500 select-all">{selectedItem.id}</span>
+                    <span className="text-slate-300"> · नाम बदला हो तो </span>
+                    <a href="/dashboard/settings/items" target="_blank" className="text-blue-500 hover:underline">Item Aliases</a>
+                    <span className="text-slate-300"> में alias add करें</span>
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-4">

@@ -268,6 +268,32 @@ export class ZohoController {
     return this.zoho.searchCache(id, 'item', q, limit ? parseInt(limit, 10) : 20);
   }
 
+  /** GET /api/organizations/:id/items?q=&page=&limit= — cached items with matching aliases */
+  @Get('organizations/:id/items')
+  listItems(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('q') q = '',
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.zoho.listItemsWithAliases(id, {
+      q,
+      page: page ? parseInt(page, 10) : 1,
+      limit: limit ? parseInt(limit, 10) : 50,
+    });
+  }
+
+  /** PUT /api/organizations/:id/items/:zohoId/aliases — replace an item's alias names + alias item-ids */
+  @Put('organizations/:id/items/:zohoId/aliases')
+  @HttpCode(HttpStatus.OK)
+  updateItemAliases(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('zohoId') zohoId: string,
+    @Body() body: { aliasNames?: string[]; aliasItemIds?: string[] },
+  ) {
+    return this.zoho.updateItemAliases(id, zohoId, body);
+  }
+
   /**
    * POST /api/zoho/webhook
    * Receives Zoho Books webhook events. Public — Zoho sends no auth header.

@@ -36,7 +36,7 @@ export interface SubscriptionCheckResult {
   lastQuoteNumber: string | null;
   lastInvoiceNumber: string | null;
   subscriptionCategory: string | null;
-  matchType?: 'exact' | 'name' | 'sibling';
+  matchType?: 'exact' | 'alias' | 'name' | 'sibling';
 }
 
 export interface CandidateSnapshot {
@@ -362,18 +362,20 @@ export function SubscriptionStatusCell({ match, isLoading, isOverride, candidate
             title={
               match.matchType === 'sibling'
                 ? 'Same product, अलग Zoho Item ID — sibling candidate से match'
-                : match.matchType === 'name'
-                  ? 'Item name से match — Zoho में अलग Item ID है'
-                  : undefined
+                : match.matchType === 'alias'
+                  ? 'Item Alias से match — renamed/re-created item (Settings → Items में alias configured है)'
+                  : match.matchType === 'name'
+                    ? 'Item name से match — Zoho में अलग Item ID है'
+                    : undefined
             }
             className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${
               isOverride
                 ? 'bg-orange-50 text-orange-700 border-orange-200'
-                : (match.matchType === 'name' || match.matchType === 'sibling')
+                : (match.matchType === 'name' || match.matchType === 'alias' || match.matchType === 'sibling')
                   ? 'bg-teal-50 text-teal-700 border-teal-200'
                   : 'bg-emerald-50 text-emerald-700 border-emerald-200'
             }`}>
-            {isOverride ? '⚠ Override' : (match.matchType === 'name' || match.matchType === 'sibling') ? '✓ Exists~' : '✓ Exists'}
+            {isOverride ? '⚠ Override' : (match.matchType === 'name' || match.matchType === 'alias' || match.matchType === 'sibling') ? '✓ Exists~' : '✓ Exists'}
           </span>
 
           {/* "i" button — orange when DB data mismatches invoice, blue when in sync */}

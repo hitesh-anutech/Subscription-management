@@ -1179,6 +1179,147 @@ export class ZohoService {
     });
   }
 
+  // ------------------------------------------------------------------
+  // Item aliases — manage the alias names / alias item-ids that let
+  // subscription import keep matching a renamed or re-created Zoho item.
+  // ------------------------------------------------------------------
+
+  /** Paginated list of cached items with their matching aliases + usage count. */
+  async listItemsWithAliases(
+    orgId: string,
+    params: { q?: string; page?: number; limit?: number },
+  ) {
+    const q = params.q?.trim() ?? '';
+    const page = Math.max(params.page ?? 1, 1);
+    const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
+    const skip = (page - 1) * limit;
+
+    const where = {
+      organizationId: orgId,
+      entityType: 'item' as const,
+      ...(q && {
+        OR: [
+          { displayName: { contains: q, mode: 'insensitive' as const } },
+          { zohoId: { contains: q } },
+          { aliasNames: { has: q } },
+          { aliasItemIds: { has: q } },
+        ],
+      }),
+    };
+
+    const [records, total] = await this.prisma.$transaction([
+      this.prisma.zohoCache.findMany({
+        where,
+        select: { id: true, zohoId: true, displayName: true, aliasNames: true, aliasItemIds: true, lastSyncedAt: true },
+        orderBy: { displayName: 'asc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.zohoCache.count({ where }),
+    ]);
+
+    // How many subscriptions currently reference each item id (direct match).
+    const zohoIds = records.map((r) => r.zohoId);
+    const subGroups = zohoIds.length
+      ? await this.prisma.subscription.groupBy({
+          by: ['zohoItemId'],
+          where: { organizationId: orgId, zohoItemId: { in: zohoIds } },
+          _count: { _all: true },
+        })
+      : [];
+    const usageMap = new Map(subGroups.map((g) => [g.zohoItemId, g._count._all]));
+
+    return {
+      items: records.map((r) => ({
+        zohoId: r.zohoId,
+        name: r.displayName ?? '',
+        aliasNames: r.aliasNames ?? [],
+        aliasItemIds: r.aliasItemIds ?? [],
+        subscriptionCount: usageMap.get(r.zohoId) ?? 0,
+        lastSyncedAt: r.lastSyncedAt,
+      })),
+      total,
+      page,
+      limit,
+    };
+  }
+
+  /** Replace the alias lists for one item. Trims, de-dupes, drops self-references + blanks. */
+  async updateItemAliases(
+    orgId: string,
+    zohoId: string,
+    body: { aliasNames?: string[]; aliasItemIds?: string[] },
+  ) {
+    const item = await this.prisma.zohoCache.findUnique({
+      where: { uq_zoho_cache_entity: { organizationId: orgId, entityType: 'item', zohoId } },
+      select: { id: true, displayName: true },
+    });
+    if (!item) {
+      throw new NotFoundException(`Item ${zohoId} not found in cache for this organization`);
+    }
+
+    const canonName = (item.displayName ?? '').trim().toLowerCase();
+    const cleanNames = [
+      ...new Set(
+        (body.aliasNames ?? [])
+          .map((n) => n.trim())
+          .filter((n) => n.length > 0 && n.toLowerCase() !== canonName),
+      ),
+    ];
+    const cleanIds = [
+      ...new Set(
+        (body.aliasItemIds ?? [])
+          .map((i) => i.trim())
+          .filter((i) => i.length > 0 && i !== zohoId),
+      ),
+    ];
+
+    await this.prisma.zohoCache.update({
+      where: { uq_zoho_cache_entity: { organizationId: orgId, entityType: 'item', zohoId } },
+      data: { aliasNames: cleanNames, aliasItemIds: cleanIds },
+    });
+
+    return { zohoId, aliasNames: cleanNames, aliasItemIds: cleanIds };
+  }
+
+  /**
+   * Build an alias resolver for one or more orgs. Returns a function that maps an
+   * (orgId, itemId, itemName) triple to a canonical item id, folding alias item-ids
+   * and alias names so a renamed/re-created item resolves to the same canonical id.
+   */
+  async buildItemAliasResolver(orgIds: string[]) {
+    const cache = orgIds.length
+      ? await this.prisma.zohoCache.findMany({
+          where: { organizationId: { in: orgIds }, entityType: 'item' },
+          select: { organizationId: true, zohoId: true, displayName: true, aliasNames: true, aliasItemIds: true },
+        })
+      : [];
+
+    const norm = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
+    // Per org: aliasId→canonicalId and normalizedName→canonicalId.
+    const idMap = new Map<string, Map<string, string>>();
+    const nameMap = new Map<string, Map<string, string>>();
+
+    for (const row of cache) {
+      const ids = idMap.get(row.organizationId) ?? new Map<string, string>();
+      const names = nameMap.get(row.organizationId) ?? new Map<string, string>();
+      ids.set(row.zohoId, row.zohoId);
+      for (const alt of row.aliasItemIds ?? []) if (alt) ids.set(alt, row.zohoId);
+      if (row.displayName) names.set(norm(row.displayName), row.zohoId);
+      for (const alt of row.aliasNames ?? []) if (alt) names.set(norm(alt), row.zohoId);
+      idMap.set(row.organizationId, ids);
+      nameMap.set(row.organizationId, names);
+    }
+
+    return (orgId: string, itemId?: string | null, itemName?: string | null): string => {
+      const ids = idMap.get(orgId);
+      const names = nameMap.get(orgId);
+      if (itemId && ids?.has(itemId)) return ids.get(itemId)!;
+      if (itemName && names?.has(norm(itemName))) return names.get(norm(itemName))!;
+      return itemId ?? '';
+    };
+  }
+
   /**
    * Cross-org cached-customer search — powers the quote builder's
    * existing-customer picker: the user picks a customer first and the

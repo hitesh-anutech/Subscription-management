@@ -313,6 +313,10 @@ model ZohoCache {
   entityType      ZohoCacheEntityType @map("entity_type")
   zohoId          String   @map("zoho_id") @db.VarChar(80)
   displayName     String?  @map("display_name") @db.VarChar(250)
+  // Item-level matching aliases (items only). An item renamed or re-created in Zoho
+  // keeps matching during import because old names/ids are kept here as aliases.
+  aliasNames      String[] @map("alias_names")
+  aliasItemIds    String[] @map("alias_item_ids")
   email           String?  @db.Citext
   phone           String?  @db.VarChar(50)
   gstin           String?  @db.VarChar(30)

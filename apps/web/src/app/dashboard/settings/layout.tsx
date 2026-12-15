@@ -17,6 +17,7 @@ const sections:{
   { href: '/dashboard/settings/tax', label: '💰 Tax & GST', mvp: true },
   { href: '/dashboard/settings/notifications', label: '🔔 Notifications', mvp: true },
   { href: '/dashboard/settings/master-data', label: '📋 Master Data', mvp: true },
+  { href: '/dashboard/settings/items', label: '📦 Item Mapping & Aliases', mvp: true },
   { href: '/dashboard/settings/system-health', label: '🩺 System Health', mvp: true },
   { href: '/dashboard/settings/users', label: '👥 Users & Roles', mvp: false },
   { href: '/dashboard/settings/security', label: '🛡️ Security & Audit', mvp: false },

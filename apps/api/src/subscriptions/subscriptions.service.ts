@@ -1729,7 +1729,17 @@ export class SubscriptionsService {
       },
     });
 
-    // Phase 3: exact match (itemId) first; fall back to item-name when itemId differs.
+    // Alias resolver — maps (orgId, itemId, itemName) to a canonical item id, folding
+    // the item-level alias names + alias item-ids configured in Settings → Items.
+    // This is what keeps a renamed / re-created Zoho item matching its subscription.
+    const orgIds = [...new Set(items.map((i) => i.organizationId))];
+    const resolveItem = await this.zoho.buildItemAliasResolver(orgIds);
+    const normName = (s?: string | null) => (s ?? '').trim().toLowerCase();
+
+    // Phase 3: match in three levels, tried one-by-one (most reliable first):
+    //   1. ZohoItemID  — exact item_id, OR same canonical id via alias item-ids
+    //   2. Item Alias  — canonical ids agree once alias names/ids are folded in
+    //   3. Item Name   — normalized item name equality (direct or via alias names)
     const result: Record<string, object | null> = {};
     for (const item of items) {
       const domainId = domainIdMap.get(`${item.organizationId}:${item.zohoCustomerId}:${item.domainName.toLowerCase()}`);
@@ -1737,12 +1747,23 @@ export class SubscriptionsService {
 
       const domainSubs = subs.filter((s) => s.domainId === domainId && s.zohoCustomerId === item.zohoCustomerId);
 
+      // Level 1 — exact item id.
       let match = domainSubs.find((s) => s.zohoItemId === item.zohoItemId);
-      let matchType: 'exact' | 'name' = 'exact';
+      let matchType: 'exact' | 'alias' | 'name' = 'exact';
 
+      // Level 2 — alias: canonical item ids agree (covers renamed-with-new-id items).
+      if (!match) {
+        const itemCanon = resolveItem(item.organizationId, item.zohoItemId, item.zohoItemName);
+        match = domainSubs.find(
+          (s) => resolveItem(item.organizationId, s.zohoItemId, s.zohoItemName) === itemCanon,
+        );
+        if (match) matchType = 'alias';
+      }
+
+      // Level 3 — item name (direct equality; alias names already covered by Level 2).
       if (!match && item.zohoItemName) {
-        const needle = item.zohoItemName.trim().toLowerCase();
-        match = domainSubs.find((s) => s.zohoItemName?.trim().toLowerCase() === needle);
+        const needle = normName(item.zohoItemName);
+        match = domainSubs.find((s) => normName(s.zohoItemName) === needle);
         if (match) matchType = 'name';
       }
 
