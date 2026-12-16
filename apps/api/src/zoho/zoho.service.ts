@@ -1299,16 +1299,23 @@ export class ZohoService {
     // Per org: aliasId→canonicalId and normalizedName→canonicalId.
     const idMap = new Map<string, Map<string, string>>();
     const nameMap = new Map<string, Map<string, string>>();
+    const ensure = (m: Map<string, Map<string, string>>, org: string) => {
+      let inner = m.get(org);
+      if (!inner) { inner = new Map(); m.set(org, inner); }
+      return inner;
+    };
 
+    // Pass 1 — self-mappings: every item's own id / current name resolves to itself.
     for (const row of cache) {
-      const ids = idMap.get(row.organizationId) ?? new Map<string, string>();
-      const names = nameMap.get(row.organizationId) ?? new Map<string, string>();
-      ids.set(row.zohoId, row.zohoId);
-      for (const alt of row.aliasItemIds ?? []) if (alt) ids.set(alt, row.zohoId);
-      if (row.displayName) names.set(norm(row.displayName), row.zohoId);
-      for (const alt of row.aliasNames ?? []) if (alt) names.set(norm(alt), row.zohoId);
-      idMap.set(row.organizationId, ids);
-      nameMap.set(row.organizationId, names);
+      ensure(idMap, row.organizationId).set(row.zohoId, row.zohoId);
+      if (row.displayName) ensure(nameMap, row.organizationId).set(norm(row.displayName), row.zohoId);
+    }
+    // Pass 2 — alias-mappings OVERRIDE self-mappings. This is what makes an alias work
+    // even when the aliased item still exists as its own (coexisting) Zoho item: without
+    // the override, that item's Pass-1 self-map would clobber the alias and break matching.
+    for (const row of cache) {
+      for (const alt of row.aliasItemIds ?? []) if (alt) ensure(idMap, row.organizationId).set(alt, row.zohoId);
+      for (const alt of row.aliasNames ?? []) if (alt) ensure(nameMap, row.organizationId).set(norm(alt), row.zohoId);
     }
 
     return (orgId: string, itemId?: string | null, itemName?: string | null): string => {
