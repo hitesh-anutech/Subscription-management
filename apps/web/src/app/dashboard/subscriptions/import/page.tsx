@@ -310,7 +310,9 @@ function ImportSubscriptionsInner() {
         const businessType = findBusinessType(inv.custom_fields);
         for (const li of inv.line_items ?? []) {
           const itemCfs = li.item_custom_fields ?? li.custom_fields ?? [];
-          const domain = cfVal(itemCfs, mappings.domain_name ?? 'cf_domain_name') || headerDomain;
+          // Trim: Zoho cf values sometimes carry a stray trailing space that would
+          // otherwise break domain matching and get stored on the subscription.
+          const domain = (cfVal(itemCfs, mappings.domain_name ?? 'cf_domain_name') || headerDomain).trim();
           const start  = parseZohoDate(cfVal(itemCfs, mappings.start_date ?? 'cf_subscription_start_date'));
           const end    = parseZohoDate(cfVal(itemCfs, mappings.end_date ?? 'cf_subscription_end_date'));
           const cost   = Number(cfVal(itemCfs, mappings.cost_price ?? 'cf_cost_price')) || 0;

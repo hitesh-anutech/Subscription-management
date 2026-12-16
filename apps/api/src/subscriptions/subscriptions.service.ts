@@ -1689,23 +1689,30 @@ export class SubscriptionsService {
   async batchCheck(items: Array<{ key: string; organizationId: string; zohoCustomerId: string; zohoItemId: string; domainName: string; zohoItemName?: string }>) {
     if (!items.length) return {};
 
-    // Phase 1: resolve matching domain records (org + customer + domain name)
+    // Domain names are matched case- AND whitespace-insensitively: Zoho custom-field
+    // values sometimes carry a stray leading/trailing space ("beetatissues.in "), which
+    // must not break matching against the cleanly-stored domain.
+    const normDomain = (s?: string | null) => (s ?? '').trim().toLowerCase();
+
+    // Phase 1: fetch domains for the distinct (org, customer) pairs in this batch, then
+    // match the domain name in memory (trimmed) — so a stray space on either the incoming
+    // candidate OR the stored record still resolves.
+    const seenPairs = new Set<string>();
+    const orgCustPairs: Array<{ organizationId: string; zohoCustomerId: string }> = [];
+    for (const i of items) {
+      const k = `${i.organizationId} ${i.zohoCustomerId}`;
+      if (!seenPairs.has(k)) { seenPairs.add(k); orgCustPairs.push({ organizationId: i.organizationId, zohoCustomerId: i.zohoCustomerId }); }
+    }
     const domains = await this.prisma.domain.findMany({
-      where: {
-        OR: items.map((i) => ({
-          organizationId: i.organizationId,
-          zohoCustomerId: i.zohoCustomerId,
-          domainName: { equals: i.domainName, mode: 'insensitive' as const },
-        })),
-      },
+      where: { OR: orgCustPairs },
       select: { id: true, domainName: true, organizationId: true, zohoCustomerId: true },
     });
 
     if (!domains.length) return Object.fromEntries(items.map((i) => [i.key, null]));
 
-    // Build lookup: "orgId:customerId:domainName" → domainId
+    // Build lookup: "orgId:customerId:trimmedDomain" → domainId
     const domainIdMap = new Map(
-      domains.map((d) => [`${d.organizationId}:${d.zohoCustomerId}:${d.domainName.toLowerCase()}`, d.id]),
+      domains.map((d) => [`${d.organizationId}:${d.zohoCustomerId}:${normDomain(d.domainName)}`, d.id]),
     );
 
     // Phase 2: fetch ALL subscriptions for matched domains (not filtered by itemId).
@@ -1742,7 +1749,7 @@ export class SubscriptionsService {
     //   3. Item Name   — normalized item name equality (direct or via alias names)
     const result: Record<string, object | null> = {};
     for (const item of items) {
-      const domainId = domainIdMap.get(`${item.organizationId}:${item.zohoCustomerId}:${item.domainName.toLowerCase()}`);
+      const domainId = domainIdMap.get(`${item.organizationId}:${item.zohoCustomerId}:${normDomain(item.domainName)}`);
       if (!domainId) { result[item.key] = null; continue; }
 
       const domainSubs = subs.filter((s) => s.domainId === domainId && s.zohoCustomerId === item.zohoCustomerId);
@@ -2017,14 +2024,15 @@ export class SubscriptionsService {
     item: ImportSubscriptionDto,
     opts: { lifecycleStatusOnCreate?: SubscriptionLifecycleStatus; originQuickQuoteId?: string } = {},
   ): Promise<'created' | 'enriched' | 'skipped'> {
-    // 1. Resolve / create domain
+    // 1. Resolve / create domain (trim: Zoho cf values may carry a stray trailing space)
+    const domainName = item.domainName.trim();
     let domain = await this.prisma.domain.findFirst({
-      where: { domainName: item.domainName, organizationId: item.organizationId, zohoCustomerId: item.zohoCustomerId },
+      where: { domainName, organizationId: item.organizationId, zohoCustomerId: item.zohoCustomerId },
     });
     if (!domain) {
       domain = await this.prisma.domain.create({
         data: {
-          domainName:       item.domainName,
+          domainName,
           organizationId:   item.organizationId,
           zohoCustomerId:   item.zohoCustomerId,
           zohoCustomerName: item.zohoCustomerName,
