@@ -1296,33 +1296,55 @@ export class ZohoService {
       : [];
 
     const norm = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
-    // Per org: aliasId→canonicalId and normalizedName→canonicalId.
-    const idMap = new Map<string, Map<string, string>>();
-    const nameMap = new Map<string, Map<string, string>>();
-    const ensure = (m: Map<string, Map<string, string>>, org: string) => {
-      let inner = m.get(org);
-      if (!inner) { inner = new Map(); m.set(org, inner); }
-      return inner;
+
+    // Union-Find over item ids, per org. Aliases (ids AND names) merge items into one
+    // group; every member resolves to the group's single representative. This is
+    // direction-agnostic: one-way (A lists B), bidirectional (A↔B) and chained
+    // (A→B→C) alias configs all collapse to the same canonical, so matching never
+    // depends on which side the alias was entered.
+    const parents = new Map<string, Map<string, string>>();        // org → (id → parentId)
+    const nameToId = new Map<string, Map<string, string>>();       // org → (norm(name) → an id in its group)
+    const displayToId = new Map<string, Map<string, string>>();    // org → (norm(displayName) → item id)
+    const inner = (m: Map<string, Map<string, string>>, org: string) => {
+      let x = m.get(org); if (!x) { x = new Map(); m.set(org, x); } return x;
+    };
+    const find = (org: string, x: string): string => {
+      const p = inner(parents, org);
+      if (!p.has(x)) p.set(x, x);
+      let root = x;
+      while (p.get(root) !== root) root = p.get(root)!;
+      let cur = x;
+      while (p.get(cur) !== root) { const nxt = p.get(cur)!; p.set(cur, root); cur = nxt; }
+      return root;
+    };
+    const union = (org: string, a: string, b: string) => {
+      const ra = find(org, a), rb = find(org, b);
+      if (ra !== rb) inner(parents, org).set(ra, rb);
     };
 
-    // Pass 1 — self-mappings: every item's own id / current name resolves to itself.
+    // Register every item as a node + index its current display name.
     for (const row of cache) {
-      ensure(idMap, row.organizationId).set(row.zohoId, row.zohoId);
-      if (row.displayName) ensure(nameMap, row.organizationId).set(norm(row.displayName), row.zohoId);
+      find(row.organizationId, row.zohoId);
+      if (row.displayName) {
+        inner(displayToId, row.organizationId).set(norm(row.displayName), row.zohoId);
+        inner(nameToId, row.organizationId).set(norm(row.displayName), row.zohoId);
+      }
     }
-    // Pass 2 — alias-mappings OVERRIDE self-mappings. This is what makes an alias work
-    // even when the aliased item still exists as its own (coexisting) Zoho item: without
-    // the override, that item's Pass-1 self-map would clobber the alias and break matching.
+    // Merge groups via alias ids + alias names.
     for (const row of cache) {
-      for (const alt of row.aliasItemIds ?? []) if (alt) ensure(idMap, row.organizationId).set(alt, row.zohoId);
-      for (const alt of row.aliasNames ?? []) if (alt) ensure(nameMap, row.organizationId).set(norm(alt), row.zohoId);
+      for (const alt of row.aliasItemIds ?? []) if (alt) union(row.organizationId, row.zohoId, alt);
+      for (const alt of row.aliasNames ?? []) {
+        if (!alt) continue;
+        inner(nameToId, row.organizationId).set(norm(alt), row.zohoId);
+        const other = displayToId.get(row.organizationId)?.get(norm(alt));
+        if (other) union(row.organizationId, row.zohoId, other);
+      }
     }
 
     return (orgId: string, itemId?: string | null, itemName?: string | null): string => {
-      const ids = idMap.get(orgId);
-      const names = nameMap.get(orgId);
-      if (itemId && ids?.has(itemId)) return ids.get(itemId)!;
-      if (itemName && names?.has(norm(itemName))) return names.get(norm(itemName))!;
+      if (itemId && parents.get(orgId)?.has(itemId)) return find(orgId, itemId);
+      const nid = itemName ? nameToId.get(orgId)?.get(norm(itemName)) : undefined;
+      if (nid) return find(orgId, nid);
       return itemId ?? '';
     };
   }
