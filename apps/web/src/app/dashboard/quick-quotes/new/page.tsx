@@ -13,6 +13,7 @@ interface Lead {
   email: string;
   contactName: string | null;
   phone: string | null;
+  leadFor?: string | null;
   targetOrganizationId: string | null;
   convertedToZohoCustomerId: string | null;
 }

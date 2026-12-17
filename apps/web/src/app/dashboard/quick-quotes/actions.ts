@@ -204,16 +204,32 @@ export interface SendQuoteResult {
   emailError: string | null;
 }
 
-export async function sendQuoteAction(id: string, recipientEmail?: string) {
+export async function sendQuoteAction(id: string, recipientEmail?: string, message?: string) {
   const cookieStore = await cookies();
   const api = createServerApi(cookieStore.get(SESSION_COOKIE)?.value ?? '');
-  const result = await api.post<SendQuoteResult>(
-    `/quick-quotes/${id}/send`,
-    recipientEmail ? { recipient_email: recipientEmail } : {},
-  );
+  const body: { recipient_email?: string; message?: string } = {};
+  if (recipientEmail) body.recipient_email = recipientEmail;
+  if (message?.trim()) body.message = message;
+  const result = await api.post<SendQuoteResult>(`/quick-quotes/${id}/send`, body);
   revalidatePath(`/dashboard/quick-quotes/${id}`);
   revalidatePath('/dashboard/quick-quotes');
   return result;
+}
+
+export interface QuoteEmailPreview {
+  defaultMessage: string;
+  subject: string;
+  html: string;
+}
+
+/** Renders the quote email for the Send dialog's live preview (no revalidation). */
+export async function previewQuoteEmailAction(id: string, message?: string) {
+  const cookieStore = await cookies();
+  const api = createServerApi(cookieStore.get(SESSION_COOKIE)?.value ?? '');
+  return api.post<QuoteEmailPreview>(
+    `/quick-quotes/${id}/email-preview`,
+    message?.trim() ? { message } : {},
+  );
 }
 
 import { getCurrentUser } from '@/lib/auth';

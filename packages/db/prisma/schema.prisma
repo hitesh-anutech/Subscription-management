@@ -452,6 +452,8 @@ model Lead {
   primaryDomain                   String?   @map("primary_domain") @db.VarChar(255)
   industry                        String?   @db.VarChar(100)
   leadSource                      String?   @map("lead_source") @db.VarChar(100)
+  /// Free-text "what this lead/quote is for" — usable as {{lead_for}} in the quote email template
+  leadFor                         String?   @map("lead_for") @db.VarChar(200)
 
   // Lifecycle
   status                          LeadStatus @default(New)

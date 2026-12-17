@@ -34,6 +34,7 @@ interface Lead {
   primaryDomain: string | null;
   industry: string | null;
   leadSource: string | null;
+  leadFor: string | null;
   status: string;
   notes: string | null;
   estimatedValue: string | null;
@@ -130,6 +131,7 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
               pan: lead.pan,
               industry: lead.industry,
               leadSource: lead.leadSource,
+              leadFor: lead.leadFor,
               status: lead.status,
               estimatedValue: lead.estimatedValue,
               estimatedCloseDate: lead.estimatedCloseDate,
@@ -226,6 +228,7 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
               <Field label="Phone"         value={lead.phone} />
               <Field label="Primary Domain" value={lead.primaryDomain} mono />
               <Field label="Lead Source"   value={lead.leadSource} />
+              <Field label="Lead For"      value={lead.leadFor} />
               <Field label="Industry"      value={lead.industry} />
               <Field label="Organization"  value={assignedOrg?.name ?? '—'} />
             </div>

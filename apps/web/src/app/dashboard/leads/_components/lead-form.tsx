@@ -264,6 +264,16 @@ export function LeadForm({ orgs }: Props) {
               </div>
             </div>
             <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                Lead For <span className="font-normal text-slate-400">(quote email me {`{{lead_for}}`})</span>
+              </label>
+              <input
+                name="lead_for"
+                placeholder="e.g. Google Workspace renewal"
+                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+            <div>
               <label className="block text-sm font-medium text-slate-700 mb-1.5">Notes</label>
               <textarea
                 name="notes"

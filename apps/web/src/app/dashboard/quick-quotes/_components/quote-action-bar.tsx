@@ -19,16 +19,19 @@ interface Props {
 /**
  * All quote actions in one bar — rendered at BOTH the top and footer of the
  * quote detail page. Buttons appear conditionally by status:
- *   Edit (Draft) · View as PDF (always) · Send (Draft/Viewed) · Convert (Accepted lead)
+ *   Edit (Draft/Sent/Viewed) · View as PDF (always) · Send (Draft/Viewed) · Convert (Accepted lead)
  *   · Copy Link (has public link) · Delete (Draft)
  */
 export function QuoteActionBar({ quoteId, status, publicUrl, leadEmail, convert }: Props) {
+  // Sent/Viewed quotes can be edited to revise them for the customer (same quote;
+  // re-send afterwards). Accepted/Rejected/Expired/Pushed are locked.
+  const canEdit = ['Draft', 'Sent', 'Viewed'].includes(status);
   return (
     <div className="flex items-center gap-2 flex-wrap justify-end">
-      {status === 'Draft' && (
+      {canEdit && (
         <Link href={`/dashboard/quick-quotes/${quoteId}/edit`}
           className="px-3.5 py-2 border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium rounded-lg transition-colors">
-          ✏️ Edit
+          ✏️ {status === 'Draft' ? 'Edit' : 'Revise'}
         </Link>
       )}
       <a href={`/quotes/${quoteId}/print`} target="_blank" rel="noopener noreferrer"

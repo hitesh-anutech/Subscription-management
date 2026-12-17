@@ -41,7 +41,7 @@ interface Quote {
   internalNotes: string | null;
   pdfTemplate: string | null;
   items: QuoteItem[];
-  lead: { id: string; companyName: string; contactName: string | null; email: string; phone: string | null } | null;
+  lead: { id: string; companyName: string; contactName: string | null; email: string; phone: string | null; leadFor: string | null } | null;
   zohoCustomerId: string | null;
   zohoCustomerName: string | null;
   targetOrganization: { id: string; name: string };
@@ -59,8 +59,9 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
     notFound();
   }
 
-  // Only Draft quotes are editable (backend enforces this too).
-  if (quote.status !== 'Draft') {
+  // Draft/Sent/Viewed quotes are editable (backend enforces this too). Editing a
+  // Sent/Viewed quote revises it in place (same number); the user re-sends after.
+  if (!['Draft', 'Sent', 'Viewed'].includes(quote.status)) {
     redirect(`/dashboard/quick-quotes/${id}`);
   }
 
@@ -82,6 +83,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
     contactName: quote.lead?.contactName ?? null,
     email: quote.lead?.email ?? null,
     phone: quote.lead?.phone ?? null,
+    leadFor: quote.lead?.leadFor ?? null,
     organizationId: quote.targetOrganization?.id ?? null,
     organizationName: quote.targetOrganization?.name ?? null,
     notesToCustomer: quote.notesToCustomer,
@@ -111,12 +113,20 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
       })),
   };
 
+  const isRevision = quote.status !== 'Draft';
+
   return (
     <div className="max-w-4xl space-y-5">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Edit Quote</h1>
+        <h1 className="text-2xl font-bold text-slate-900">{isRevision ? 'Revise Quote' : 'Edit Quote'}</h1>
         <p className="text-sm text-slate-500 mt-0.5 font-mono">{quote.quoteNumber}</p>
       </div>
+      {isRevision && (
+        <div className="px-4 py-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm">
+          ⚠️ यह quote already <strong>{quote.status}</strong> है — customer को पुरानी version मिल चुकी है।
+          Changes save करने के बाद <strong>&ldquo;Resend Quote&rdquo;</strong> से updated version दोबारा भेजें।
+        </div>
+      )}
       <QuoteBuilder orgs={orgs} editQuote={editQuote} />
     </div>
   );

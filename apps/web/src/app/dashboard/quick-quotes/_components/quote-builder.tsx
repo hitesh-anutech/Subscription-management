@@ -16,6 +16,7 @@ interface Lead {
   email: string;
   contactName: string | null;
   phone: string | null;
+  leadFor?: string | null;
   targetOrganizationId: string | null;
   convertedToZohoCustomerId: string | null;
 }
@@ -92,6 +93,7 @@ export interface EditQuote {
   contactName?: string | null;
   email?: string | null;
   phone?: string | null;
+  leadFor?: string | null;
   organizationId?: string | null;
   organizationName?: string | null;
   notesToCustomer?: string | null;
@@ -162,6 +164,7 @@ export function QuoteBuilder({
   // Mode B (Lead) — always-visible required fields
   const [custState,   setCustState]   = useState('');
   const [custCountry, setCustCountry] = useState('India');
+  const [custLeadFor, setCustLeadFor] = useState(editQuote?.leadFor ?? preselectedLead?.leadFor ?? '');
   // Mode B (Lead) — "More Details" (collapsed by default)
   const [showMoreLead, setShowMoreLead] = useState(false);
   const [custGstin,    setCustGstin]    = useState('');
@@ -208,6 +211,7 @@ export function QuoteBuilder({
           phone:                  custPhone.trim() || undefined,
           state:                  custState.trim() || undefined,
           country:                custCountry.trim() || undefined,
+          lead_for:               custLeadFor.trim() || undefined,
           gstin:                  custGstin.trim() || undefined,
           billing_address_line1:  custAddress1.trim() || undefined,
           // Zoho contact billing address supports 2 lines — fold Line 2 + Line 3 into line2.
@@ -332,7 +336,7 @@ export function QuoteBuilder({
 
       {isEdit && (
         <div className="px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-700 text-xs rounded-lg">
-          ✏️ Draft quote edit — items, pricing aur notes/terms editable hain. Customer, organization aur dates locked hain (Zoho consistency ke liye).
+          ✏️ Quote edit — items, pricing aur notes/terms editable hain. Customer, organization aur quote number locked hain (Zoho consistency ke liye).
         </div>
       )}
 
@@ -432,6 +436,14 @@ export function QuoteBuilder({
                 <label className="block text-xs font-medium text-slate-600 mb-1">Country <span className="text-red-500">*</span></label>
                 <input value={custCountry} onChange={(e) => setCustCountry(e.target.value)}
                   placeholder="India"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Lead For <span className="font-normal text-slate-400">(email template me {`{{lead_for}}`})</span>
+                </label>
+                <input value={custLeadFor} onChange={(e) => setCustLeadFor(e.target.value)}
+                  placeholder="e.g. Google Workspace renewal"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
               </div>
             </div>

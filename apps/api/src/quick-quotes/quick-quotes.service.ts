@@ -243,12 +243,16 @@ export class QuickQuotesService {
   }
 
   // ------------------------------------------------------------------
-  // Update (Draft only)
+  // Update (Draft, or Sent/Viewed being revised in place)
   // ------------------------------------------------------------------
   async update(id: string, dto: UpdateQuickQuoteDto, user: AuthUser) {
     const existing = await this.findOne(id);
-    if (existing.status !== 'Draft') {
-      throw new BadRequestException(`Only Draft quotes can be edited (current: ${existing.status})`);
+    // Sent/Viewed quotes are editable so a customer-requested revision can be made
+    // in place — status, publicToken and sentAt are preserved (the existing link
+    // serves the revised content; the user re-sends). Accepted/Rejected/Expired/
+    // Pushed quotes stay locked.
+    if (!['Draft', 'Sent', 'Viewed'].includes(existing.status)) {
+      throw new BadRequestException(`Only Draft, Sent or Viewed quotes can be edited (current: ${existing.status})`);
     }
 
     const validityDays = dto.validity_days ?? existing.validityDays;
@@ -351,10 +355,11 @@ export class QuickQuotesService {
       }
 
       try {
+        const { subject, cover } = await this.resolveQuoteEmail(quote, tokenExpiry, dto.message);
         await this.email.send({
           to: recipient,
-          subject: `Your quote ${quote.quoteNumber} from ${quote.targetOrganization?.name ?? 'Excel Technologies'}`,
-          html: await this.buildQuoteEmailHtml(quote, tokenExpiry),
+          subject,
+          html: await this.buildQuoteEmailHtml(quote, tokenExpiry, cover),
           organizationId: quote.targetOrganizationId,
           attachments,
         });
@@ -472,9 +477,105 @@ export class QuickQuotesService {
    * then the sign-off below the sheet. No links/buttons in the mail — the
    * quote is accepted manually in the app (user decision, 2026-07-15).
    */
+  /** Greeting/intro the customer sees above the quote sheet. Editable at send time. */
+  private defaultCoverMessage(greetName: string, tokenExpiry: Date): string {
+    const fmtDate = (d: Date) =>
+      `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+    return (
+      `Dear ${greetName},\n\n` +
+      `Thank you for your interest. Please review your quotation below — valid until ${fmtDate(tokenExpiry)}.`
+    );
+  }
+
+  private greetNameFor(quote: Awaited<ReturnType<QuickQuotesService['findOne']>>): string {
+    return quote.lead?.contactName || quote.lead?.companyName || quote.zohoCustomerName || 'Customer';
+  }
+
+  /** Substitute {{placeholder}} tokens; unknown tokens are left intact. */
+  private renderPlaceholders(str: string, vars: Record<string, string>): string {
+    return str.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => vars[k] ?? `{{${k}}}`);
+  }
+
+  /** Values available to the quote email template placeholders. */
+  private quoteTemplateVars(
+    quote: Awaited<ReturnType<QuickQuotesService['findOne']>>,
+    tokenExpiry: Date,
+  ): Record<string, string> {
+    const symbol = CURRENCY_SYMBOLS[quote.currency] ?? `${quote.currency} `;
+    const money = (v: unknown) =>
+      `${symbol}${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+    const fmtDate = (d: Date) =>
+      `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+    const orgName = quote.targetOrganization?.name ?? 'Excel Technologies';
+    return {
+      customer_name: this.greetNameFor(quote),
+      quote_number: quote.quoteNumber,
+      validity_date: fmtDate(tokenExpiry),
+      lead_for: quote.lead?.leadFor ?? '',
+      subtotal: money(quote.subtotal),
+      tax_amount: money(quote.taxAmount),
+      total_amount: money(quote.totalAmount),
+      sender_name: quote.createdBy?.name ?? orgName,
+      company_name: orgName,
+    };
+  }
+
+  /**
+   * Loads the editable `quote_sent` template (cover message + subject) that drives
+   * the quote email. Falls back to built-in defaults when the row is missing/empty.
+   */
+  private async loadQuoteSentTemplate(): Promise<{ subject: string; body: string }> {
+    const tpl = await this.prisma.emailTemplate.findFirst({
+      where: { templateKey: 'quote_sent', organizationId: null, language: 'en', isActive: true },
+      select: { subject: true, bodyHtml: true },
+    });
+    return {
+      subject: tpl?.subject?.trim() || 'Your quote {{quote_number}} from {{company_name}}',
+      body:
+        tpl?.bodyHtml?.trim() ||
+        'Dear {{customer_name}},\n\nThank you for your interest. Please review your quotation {{quote_number}} below — valid until {{validity_date}}.',
+    };
+  }
+
+  /**
+   * Resolves subject + cover message for a quote email from the `quote_sent`
+   * template, substituting placeholders with this quote's values. A per-send
+   * `message` override (from the Send dialog) replaces the template body but is
+   * still placeholder-substituted, so {{...}} works in the override too.
+   */
+  private async resolveQuoteEmail(
+    quote: Awaited<ReturnType<QuickQuotesService['findOne']>>,
+    tokenExpiry: Date,
+    message?: string,
+  ): Promise<{ subject: string; cover: string; defaultMessage: string }> {
+    const vars = this.quoteTemplateVars(quote, tokenExpiry);
+    const template = await this.loadQuoteSentTemplate();
+    return {
+      subject: this.renderPlaceholders(template.subject, vars),
+      cover: this.renderPlaceholders(message?.trim() || template.body, vars),
+      // Textarea prefill = the template rendered with this quote's real values.
+      defaultMessage: this.renderPlaceholders(template.body, vars),
+    };
+  }
+
+  /**
+   * Renders the full quote email HTML for a given (optional) cover message so the
+   * Send-Quote dialog can show an exact preview and prefill the editable message.
+   * Uses the same validity window the real send would (validityDays from now).
+   */
+  async emailPreview(id: string, message?: string) {
+    const quote = await this.findOne(id);
+    const tokenExpiry = new Date();
+    tokenExpiry.setDate(tokenExpiry.getDate() + quote.validityDays);
+    const { subject, cover, defaultMessage } = await this.resolveQuoteEmail(quote, tokenExpiry, message);
+    const html = await this.buildQuoteEmailHtml(quote, tokenExpiry, cover);
+    return { defaultMessage, subject, html };
+  }
+
   private async buildQuoteEmailHtml(
     quote: Awaited<ReturnType<QuickQuotesService['findOne']>>,
     tokenExpiry: Date,
+    coverMessage?: string,
   ): Promise<string> {
     const esc = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -488,8 +589,7 @@ export class QuickQuotesService {
       `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
 
     const orgName = quote.targetOrganization?.name ?? 'Excel Technologies';
-    const greetName =
-      quote.lead?.contactName || quote.lead?.companyName || quote.zohoCustomerName || 'Customer';
+    const greetName = this.greetNameFor(quote);
     const billToName = quote.lead?.companyName || quote.zohoCustomerName || 'Customer';
 
     // Address / GSTIN for existing-customer quotes
@@ -549,13 +649,14 @@ export class QuickQuotesService {
 <div style="background:#eef2f7;padding:28px 12px;font-family:Arial,Helvetica,sans-serif">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:660px;margin:0 auto">
 
-    <!-- Greeting (on the grey backdrop, above the sheet) -->
+    <!-- Cover message (editable; on the grey backdrop, above the sheet) -->
     <tr><td style="padding:0 6px 18px">
-      <p style="margin:0 0 8px;font-size:14px;color:#334155">Dear ${esc(greetName)},</p>
-      <p style="margin:0;font-size:13px;color:#64748b">
-        Thank you for your interest. Please review your quotation below — valid until
-        <strong style="color:#334155">${fmtDate(tokenExpiry)}</strong>.
-      </p>
+      ${(coverMessage?.trim() || this.defaultCoverMessage(greetName, tokenExpiry))
+        .split(/\n{2,}/)
+        .map((para, i) =>
+          `<p style="margin:0 0 ${i === 0 ? '8' : '0'}px;font-size:${i === 0 ? '14' : '13'}px;color:${i === 0 ? '#334155' : '#64748b'}">${esc(para).replace(/\n/g, '<br>')}</p>`,
+        )
+        .join('')}
     </td></tr>
 
     <!-- White PDF-like sheet -->

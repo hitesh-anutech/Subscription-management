@@ -61,6 +61,9 @@ interface Props {
 export function OrgEmailConfig({ orgId, currentFromAddress, currentReplyTo, currentSmtpUser, isSmtpConfigured }: Props) {
   const [open, setOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  // Controlled so the submitted value is exactly what the user typed — not a
+  // browser-autofill "preview" that never commits to the DOM (would save blank).
+  const [smtpPassword, setSmtpPassword] = useState('');
   const router = useRouter();
 
   const boundAction = saveOrgEmailAction.bind(null, orgId);
@@ -71,7 +74,10 @@ export function OrgEmailConfig({ orgId, currentFromAddress, currentReplyTo, curr
   );
 
   useEffect(() => {
-    if (state?.success) router.refresh();
+    if (state?.success) {
+      setSmtpPassword('');
+      router.refresh();
+    }
   }, [state, router]);
 
   return (
@@ -95,7 +101,7 @@ export function OrgEmailConfig({ orgId, currentFromAddress, currentReplyTo, curr
       </button>
 
       {open && (
-        <form action={action} className="mt-3 space-y-3">
+        <form action={action} autoComplete="off" className="mt-3 space-y-3">
           {state?.error && (
             <p className="text-xs text-red-600 bg-red-50 px-3 py-2 rounded border border-red-200">{state.error}</p>
           )}
@@ -128,7 +134,9 @@ export function OrgEmailConfig({ orgId, currentFromAddress, currentReplyTo, curr
                   <input
                     name="smtp_password"
                     type={showPassword ? 'text' : 'password'}
-                    defaultValue=""
+                    value={smtpPassword}
+                    onChange={(e) => setSmtpPassword(e.target.value)}
+                    autoComplete="new-password"
                     placeholder={isSmtpConfigured ? 'New password = update, blank = keep' : 'xxxx xxxx xxxx xxxx'}
                     className="w-full px-3 py-2 pr-14 border border-slate-300 rounded text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />

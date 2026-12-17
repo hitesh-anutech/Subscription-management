@@ -58,6 +58,13 @@ export class QuickQuotesController {
     return this.service.send(id, dto, user);
   }
 
+  /** Render the quote email for the Send dialog's live preview (and the default cover message). */
+  @Post(':id/email-preview')
+  @HttpCode(HttpStatus.OK)
+  emailPreview(@Param('id', ParseUUIDPipe) id: string, @Body() dto: SendQuoteDto) {
+    return this.service.emailPreview(id, dto.message);
+  }
+
   /** Admin-side accept (offline-confirmed deal) — authenticated, by quote id. */
   @Post(':id/accept')
   @HttpCode(HttpStatus.OK)

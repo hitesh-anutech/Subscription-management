@@ -27,6 +27,7 @@ export async function createLeadAction(_prev: { error?: string } | null, formDat
     primary_domain:           formData.get('primary_domain')           || undefined,
     industry:                 formData.get('industry')                 || undefined,
     lead_source:              formData.get('lead_source')              || undefined,
+    lead_for:                 formData.get('lead_for')                 || undefined,
     estimated_value:          formData.get('estimated_value') ? Number(formData.get('estimated_value')) : undefined,
     estimated_close_date:     formData.get('estimated_close_date')     || undefined,
     notes:                    formData.get('notes')                    || undefined,
@@ -55,7 +56,7 @@ export async function updateLeadAction(id: string, _prev: { error?: string } | n
     'company_name','contact_name','email','phone','designation',
     'city','state','state_code','postal_code',
     'billing_address_line1','billing_address_line2',
-    'gstin','gst_treatment','pan','primary_domain','industry','lead_source',
+    'gstin','gst_treatment','pan','primary_domain','industry','lead_source','lead_for',
     'status','notes','lost_reason','target_organization_id',
     'estimated_close_date',
   ];

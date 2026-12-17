@@ -36,6 +36,7 @@ interface Lead {
   pan: string | null;
   industry: string | null;
   leadSource: string | null;
+  leadFor: string | null;
   status: string;
   estimatedValue: string | null;
   estimatedCloseDate: string | null;
@@ -244,6 +245,13 @@ export function EditLeadPanel({ lead, orgs }: Props) {
                         ))}
                       </select>
                     </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Lead For <span className="font-normal text-slate-400">(quote email me {`{{lead_for}}`})</span>
+                    </label>
+                    <input name="lead_for" defaultValue={lead.leadFor ?? ''} placeholder="e.g. Google Workspace renewal"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none" />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-600 mb-1">Notes</label>

@@ -99,14 +99,12 @@ const EMAIL_TEMPLATES = [
     templateName: 'Quote Sent to Customer',
     category: 'quote' as const,
     subject: 'Your quote {{quote_number}} from {{company_name}}',
-    bodyHtml: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px">
-<p>Dear {{customer_name}},</p>
-<p>Thank you for your interest. Please find attached quote <strong>{{quote_number}}</strong>, valid until {{validity_date}}.</p>
-<p>Total amount: <strong>{{total_amount}}</strong></p>
-<p>You can view, accept, or reject this quote online:<br><a href="{{quote_link}}">{{quote_link}}</a></p>
-<p>Regards,<br>{{sender_name}}<br>{{company_name}}</p>
-</div>`,
-    availablePlaceholders: ['customer_name', 'quote_number', 'validity_date', 'total_amount', 'quote_link', 'sender_name', 'company_name'],
+    // Plain-text cover message shown above the auto-generated quote sheet in the email.
+    // Placeholders are substituted at send time; edit this to change the default intro.
+    bodyHtml: `Dear {{customer_name}},
+
+Thank you for your interest. Please review your quotation {{quote_number}} below — valid until {{validity_date}}.`,
+    availablePlaceholders: ['customer_name', 'quote_number', 'validity_date', 'lead_for', 'subtotal', 'tax_amount', 'total_amount', 'sender_name', 'company_name'],
   },
   {
     templateKey: 'quote_viewed',

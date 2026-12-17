@@ -68,6 +68,9 @@ export class CreateLeadDto {
   @IsString() @IsOptional() @MaxLength(100)
   lead_source?: string;
 
+  @IsString() @IsOptional() @MaxLength(200)
+  lead_for?: string;
+
   @IsDateString() @IsOptional()
   estimated_close_date?: string;
 
@@ -132,6 +135,9 @@ export class UpdateLeadDto {
 
   @IsString() @IsOptional() @MaxLength(100)
   lead_source?: string;
+
+  @IsString() @IsOptional() @MaxLength(200)
+  lead_for?: string;
 
   @IsEnum(LeadStatusInput) @IsOptional()
   status?: LeadStatusInput;
