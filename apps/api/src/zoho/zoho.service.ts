@@ -29,6 +29,13 @@ export interface CfRow {
   default?: string;
 }
 
+/**
+ * Statuses that count as a live/active subscription in customer-facing counters.
+ * Kept in sync with domains.service.ts ACTIVE_SUB_STATUSES — Expiring_Soon is
+ * still an active subscription, just nearing renewal.
+ */
+const ACTIVE_SUB_STATUSES: readonly string[] = ['Active', 'Expiring_Soon'];
+
 /** cf_subscription_start_date → "Subscription Start Date" */
 function prettifyApiName(apiName: string): string {
   return apiName
@@ -1567,7 +1574,7 @@ export class ZohoService {
     for (const sub of subscriptions) {
       if (sub.domain) {
         const key = sub.domain.domainName;
-        domainSubCounts[key] = (domainSubCounts[key] ?? 0) + (sub.lifecycleStatus === 'Active' ? 1 : 0);
+        domainSubCounts[key] = (domainSubCounts[key] ?? 0) + (ACTIVE_SUB_STATUSES.includes(sub.lifecycleStatus) ? 1 : 0);
       }
     }
 
@@ -1636,7 +1643,7 @@ export class ZohoService {
     const recentDocuments = [...docMap.values()].slice(0, 5);
 
     // At a Glance stats
-    const activeSubs = subscriptions.filter(s => s.lifecycleStatus === 'Active').length;
+    const activeSubs = subscriptions.filter(s => ACTIVE_SUB_STATUSES.includes(s.lifecycleStatus)).length;
 
     const atAGlance = {
       activeSubs,

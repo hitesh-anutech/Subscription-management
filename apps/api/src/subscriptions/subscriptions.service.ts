@@ -2691,7 +2691,7 @@ export class SubscriptionsService {
       const proRataLabel = await this.zoho.getBusinessTypeLabel(sub.organizationId, 'Pro-rata');
       const { options: billingOpts } = await this.zoho.getBillingOptions(sub.organizationId);
       const oneTimePeriodLabel = billingOpts.find(o => o.value === 'one_time')?.label ?? 'One-Time';
-      const [estimateCf, lineItemCf] = await Promise.all([
+      const [estimateCf, lineItemCf, cachedItemRow] = await Promise.all([
         this.zoho.buildCustomFields(sub.organizationId, 'estimates', {
           domain_name:             sub.domain.domainName,
           business_type:           proRataLabel,
@@ -2710,7 +2710,17 @@ export class SubscriptionsService {
           end_date:    endDateStr,
           cost_price:  costStr,
         }),
+        // Validate zohoItemId against our synced cache. Sending a stale/invalid item_id
+        // (item renamed/deleted/re-created in Zoho) throws "Invalid value passed for
+        // Product ID". If the item isn't in our cache we fall back to a name-only line.
+        sub.zohoItemId
+          ? this.prisma.zohoCache.findUnique({
+              where: { uq_zoho_cache_entity: { organizationId: sub.organizationId, entityType: 'item', zohoId: sub.zohoItemId } },
+              select: { zohoId: true },
+            })
+          : Promise.resolve(null),
       ]);
+      const itemFoundInCache = !!cachedItemRow;
       const PRORATA_CURRENCY_PREFIX: Record<string, string> = {
         INR: 'Rs ', USD: '$', EUR: '€', GBP: '£', AED: 'AED ', SGD: 'S$', AUD: 'A$', CAD: 'C$',
       };
@@ -2733,7 +2743,8 @@ export class SubscriptionsService {
         expiry_date:      quoteExpiryStr,
         reference_number: `${sub.domain.domainName} (Pro-rata)`,
         line_items: [{
-          item_id:     sub.zohoItemId,
+          ...(itemFoundInCache ? { item_id: sub.zohoItemId } : {}),
+          name:        sub.zohoItemName || 'Pro-rata Charge',
           description: prorataDescription,
           quantity:    dto.additionalLicenses,
           rate:        perLicenseRate,
