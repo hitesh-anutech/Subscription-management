@@ -4356,6 +4356,12 @@ export class SubscriptionsService {
     // Keep only docs that have at least one line matching this domain;
     // strip lines for other domains so the frontend only sees relevant data.
     // Trim both sides — Zoho CF domains sometimes carry a stray trailing space.
+    // Sort newest-first (latest invoice/quote on top) — dates are "yyyy-mm-dd"
+    // strings, so localeCompare is chronological.
+    const effDate = (d: { invoiceDate: string | null; quoteDate: string | null }) => {
+      const dates = [d.invoiceDate, d.quoteDate].filter(Boolean) as string[];
+      return dates.length ? dates.sort()[dates.length - 1] : '';
+    };
     const docs = allDocs
       .map(doc => ({
         ...doc,
@@ -4363,7 +4369,8 @@ export class SubscriptionsService {
           l => l.domain?.trim().toLowerCase() === domainName,
         ),
       }))
-      .filter(doc => doc.domainLines.length > 0);
+      .filter(doc => doc.domainLines.length > 0)
+      .sort((a, b) => effDate(b).localeCompare(effDate(a)));
 
     return {
       subscription: {
