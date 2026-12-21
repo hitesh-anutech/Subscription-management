@@ -4336,11 +4336,16 @@ export class SubscriptionsService {
     }
 
     const orgId = sub.organization.id;
-    const domainName = sub.domain.domainName.toLowerCase();
+    const domainName = sub.domain.domainName.trim().toLowerCase();
 
     // Trigger live Zoho sync — same call as the customer-page "Re-sync" button;
     // upserts zoho_customer_docs so the customer page also reflects fresh data.
     await this.zoho.getCustomerZohoDocs(orgId, sub.zohoCustomerId);
+
+    // getCustomerZohoDocs only syncs doc *headers* — the domain lives on line items,
+    // so pull + persist line items for this customer's docs before filtering, else the
+    // match below would find nothing. Awaited so the re-read sees the fresh lines.
+    await this.zoho.ensureCustomerDocLines(orgId, sub.zohoCustomerId);
 
     // Load all cached docs with their line items for this customer
     const allDocs = await this.prisma.zohoCustomerDoc.findMany({
@@ -4350,11 +4355,12 @@ export class SubscriptionsService {
 
     // Keep only docs that have at least one line matching this domain;
     // strip lines for other domains so the frontend only sees relevant data.
+    // Trim both sides — Zoho CF domains sometimes carry a stray trailing space.
     const docs = allDocs
       .map(doc => ({
         ...doc,
         domainLines: doc.lines.filter(
-          l => l.domain?.toLowerCase() === domainName,
+          l => l.domain?.trim().toLowerCase() === domainName,
         ),
       }))
       .filter(doc => doc.domainLines.length > 0);

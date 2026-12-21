@@ -493,8 +493,9 @@ function resellerBadgeColor(email: string) {
   return RESELLER_BADGE_COLORS[h % RESELLER_BADGE_COLORS.length];
 }
 
-export function GoogleResellerButton({ domainId, domainName, googleCustomerId, showAlert = false }: {
+export function GoogleResellerButton({ domainId, domainName, googleCustomerId, showAlert = false, onOpenChange }: {
   domainId: string; domainName: string; googleCustomerId: string | null; showAlert?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -510,6 +511,11 @@ export function GoogleResellerButton({ domainId, domainName, googleCustomerId, s
   const [copied, setCopied] = useState(false);
 
   useEffect(() => { setMounted(true); }, []);
+
+  // Notify parent (for row highlight) only when `open` changes.
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  useEffect(() => { onOpenChangeRef.current?.(open); }, [open]);
 
   async function openPopup() {
     if (!btnRef.current) return;
@@ -830,7 +836,7 @@ export function GoogleResellerButton({ domainId, domainName, googleCustomerId, s
 
 // ─── Comments ────────────────────────────────────────────────────────────────
 
-function RowCommentsButton({ subscriptionId, commentCount: initialCount }: { subscriptionId: string; commentCount: number }) {
+function RowCommentsButton({ subscriptionId, commentCount: initialCount, onOpenChange }: { subscriptionId: string; commentCount: number; onOpenChange?: (open: boolean) => void }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [popupPos, setPopupPos] = useState<{ x: number; y: number } | null>(null);
@@ -845,6 +851,11 @@ function RowCommentsButton({ subscriptionId, commentCount: initialCount }: { sub
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => { setMounted(true); }, []);
+
+  // Notify parent (for row highlight) only when `open` changes.
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  useEffect(() => { onOpenChangeRef.current?.(open); }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -1028,6 +1039,7 @@ interface RZDoc {
   invoiceStatus: string | null; invoiceTotal: number | null; invoiceBalance: number | null;
   businessType: string | null;
   domainLines: RZDLine[];
+  lines?: RZDLine[];   // all line items of the doc (for the hover-details tooltip)
 }
 interface RZSub {
   id: string; startDate: string; endDate: string;
@@ -1042,9 +1054,10 @@ interface RZSub {
 }
 interface RZResponse { subscription: RZSub; docs: RZDoc[] }
 
-function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZohoId, orgDataCenter }: {
+function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZohoId, orgDataCenter, onOpenChange }: {
   subscriptionId: string; domainName: string; zohoCustomerId: string | null;
   orgZohoId: string; orgDataCenter: string;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -1055,8 +1068,16 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
   const [error, setError] = useState<string | null>(null);
   const [maxH, setMaxH] = useState(460);
   const [actionStates, setActionStates] = useState<Record<string, 'idle' | 'loading' | 'done' | 'error'>>({});
+  // Hover tooltip: item details for the invoice/quote number being hovered.
+  const [hoverTip, setHoverTip] = useState<{ lines: RZDLine[]; x: number; y: number } | null>(null);
 
   useEffect(() => { setMounted(true); }, []);
+
+  // Notify parent (for row highlight) only when `open` actually changes — a ref keeps
+  // the latest callback without re-firing on every parent re-render.
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  useEffect(() => { onOpenChangeRef.current?.(open); }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -1172,6 +1193,15 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
     } catch {
       setActionStates(prev => ({ ...prev, [key]: 'error' }));
     }
+  }
+
+  // Show the item-details tooltip for a hovered invoice/quote number.
+  function showTip(el: HTMLElement, doc: RZDoc) {
+    const lines = doc.lines?.length ? doc.lines : doc.domainLines;
+    if (!lines.length) return;
+    const r = el.getBoundingClientRect();
+    const TIP_W = 260;
+    setHoverTip({ lines, x: Math.max(8, Math.min(r.left, window.innerWidth - TIP_W - 8)), y: r.bottom + 4 });
   }
 
   if (!zohoCustomerId) return null;
@@ -1323,7 +1353,11 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
                             {doc.invoiceId && (
                               <span className="flex items-center gap-1">
                                 <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">Invoice</span>
-                                <span className="text-[11px] font-bold text-slate-800">{doc.invoiceNumber}</span>
+                                <span
+                                  className="text-[11px] font-bold text-slate-800 cursor-help border-b border-dotted border-slate-300"
+                                  onMouseEnter={e => showTip(e.currentTarget, doc)}
+                                  onMouseLeave={() => setHoverTip(null)}
+                                >{doc.invoiceNumber}</span>
                                 <a
                                   href={zohoUrl(
                                     { zohoOrgId: orgZohoId, dataCenter: orgDataCenter } as Subscription['organization'],
@@ -1343,7 +1377,11 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
                             {doc.quoteId && (
                               <span className="flex items-center gap-1">
                                 <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-violet-50 text-violet-700">Quote</span>
-                                <span className="text-[11px] font-bold text-slate-800">{doc.quoteNumber}</span>
+                                <span
+                                  className="text-[11px] font-bold text-slate-800 cursor-help border-b border-dotted border-slate-300"
+                                  onMouseEnter={e => showTip(e.currentTarget, doc)}
+                                  onMouseLeave={() => setHoverTip(null)}
+                                >{doc.quoteNumber}</span>
                                 <a
                                   href={zohoUrl(
                                     { zohoOrgId: orgZohoId, dataCenter: orgDataCenter } as Subscription['organization'],
@@ -1437,6 +1475,38 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
               </div>
             </div>
           </div>
+
+          {/* Item-details tooltip (hover on invoice/quote number) */}
+          {hoverTip && (
+            <div
+              style={{ position: 'fixed', left: hoverTip.x, top: hoverTip.y, width: 260, zIndex: 10000 }}
+              className="bg-slate-900 text-white rounded-lg shadow-2xl p-2.5 pointer-events-none"
+            >
+              <p className="text-[9px] font-semibold text-slate-400 uppercase tracking-wide mb-1.5">
+                Item Details ({hoverTip.lines.length})
+              </p>
+              <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                {hoverTip.lines.map((l, i) => {
+                  const tSym = result ? (CURRENCY_SYMBOL[result.subscription.currency] ?? result.subscription.currency) : '₹';
+                  return (
+                    <div key={i} className={i > 0 ? 'pt-1.5 border-t border-slate-700' : ''}>
+                      <p className="text-[10px] font-semibold text-white leading-snug">{l.name}</p>
+                      <p className="text-[10px] text-slate-300 mt-0.5 flex items-center gap-1 flex-wrap">
+                        {l.startDate && l.endDate && (
+                          <span>{fmtShort(l.startDate)} → {fmtShort(l.endDate)}</span>
+                        )}
+                        <span>· Qty {l.qty}</span>
+                        {l.rate > 0 && (
+                          <span>· {tSym}{l.rate.toLocaleString('en-IN', { maximumFractionDigits: 0 })}/unit</span>
+                        )}
+                      </p>
+                      {l.domain && <p className="text-[9px] text-slate-500 mt-0.5 truncate">{l.domain}</p>}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </>,
         document.body,
       )}
@@ -1750,6 +1820,12 @@ export function SubscriptionsTable({
   const tableMinWidth = CHECKBOX_W + CUSTOMER_W + orderedVisible.reduce((s, c) => s + getW(c.id), 0) + ACTIONS_W;
 
   const [selectedIds, setSelectedIds] = useState<string[]>(initialSelectedIds ?? []);
+  // Subscription id of the row with an open action popup (Zoho Docs, Google, Comments,
+  // Edit) — used to highlight that row. Clear is guarded so one row's close can't wipe
+  // another row's highlight.
+  const [activeRowId, setActiveRowId] = useState<string | null>(null);
+  const rowPopupHandler = (id: string) => (o: boolean) =>
+    setActiveRowId(o ? id : (prev) => (prev === id ? null : prev));
   const [isUpdatingPrice, setIsUpdatingPrice] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [isUpdatingCategory, setIsUpdatingCategory] = useState(false);
@@ -2535,7 +2611,11 @@ export function SubscriptionsTable({
                         const isSelected = selectedIds.includes(sub.id);
                         return (
                           <tr key={sub.id} onClick={() => router.push(`/dashboard/subscriptions/${sub.id}`)}
-                            className={`transition-colors cursor-pointer ${isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/80'}`}>
+                            className={`transition-colors cursor-pointer ${
+                              activeRowId === sub.id
+                                ? 'bg-amber-50 ring-1 ring-inset ring-amber-300'
+                                : isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/80'
+                            }`}>
                             <td className="px-4 py-2.5 pl-9" onClick={e => e.stopPropagation()}>
                               <input type="checkbox" checked={isSelected} onChange={() => toggleOne(sub.id)} className="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                             </td>
@@ -2552,13 +2632,13 @@ export function SubscriptionsTable({
                             <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
                               <div className="flex items-center justify-end gap-1.5">
                                 {sub.zohoItemName?.toLowerCase().includes('google workspace') && (
-                                  <GoogleResellerButton domainId={sub.domain.id} domainName={sub.domain.domainName} googleCustomerId={sub.domain.googleCustomerId} showAlert={sub.subscriptionCategory === 'google_workspace' && sub._count.googleResellerMatches === 0} />
+                                  <GoogleResellerButton domainId={sub.domain.id} domainName={sub.domain.domainName} googleCustomerId={sub.domain.googleCustomerId} showAlert={sub.subscriptionCategory === 'google_workspace' && sub._count.googleResellerMatches === 0} onOpenChange={rowPopupHandler(sub.id)} />
                                 )}
-                                <RowCommentsButton subscriptionId={sub.id} commentCount={sub._count.comments} />
+                                <RowCommentsButton subscriptionId={sub.id} commentCount={sub._count.comments} onOpenChange={rowPopupHandler(sub.id)} />
                                 <EditSubscriptionButton iconOnly subscriptionId={sub.id} itemId={sub.zohoItemId} itemName={sub.zohoItemName ?? ''} orgId={sub.organization.id}
                                   quantity={Number(sub.quantity)} currency={sub.currency ?? 'INR'} exchangeRate={Number(sub.exchangeRate ?? 1)} billingCycle={sub.billingCycle}
                                   price={Number(sub.subscriptionPrice)} nextRenewalPrice={sub.nextRenewalPrice !== null ? Number(sub.nextRenewalPrice) : null}
-                                  startDate={sub.startDate} endDate={sub.endDate} autoRenew={sub.autoRenew} lastQuoteNumber={sub.lastQuoteNumber} lastInvoiceNumber={sub.lastInvoiceNumber} />
+                                  startDate={sub.startDate} endDate={sub.endDate} autoRenew={sub.autoRenew} lastQuoteNumber={sub.lastQuoteNumber} lastInvoiceNumber={sub.lastInvoiceNumber} onOpenChange={rowPopupHandler(sub.id)} />
                               </div>
                             </td>
                           </tr>
@@ -2571,7 +2651,11 @@ export function SubscriptionsTable({
                   const isSelected = selectedIds.includes(sub.id);
                   return (
                     <tr key={sub.id} onClick={() => router.push(`/dashboard/subscriptions/${sub.id}`)}
-                      className={`transition-colors cursor-pointer ${isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/80'}`}>
+                      className={`transition-colors cursor-pointer ${
+                        activeRowId === sub.id
+                          ? 'bg-amber-50 ring-1 ring-inset ring-amber-300'
+                          : isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/80'
+                      }`}>
                       <td className="px-4 py-2.5" onClick={e => e.stopPropagation()}>
                         <input type="checkbox" checked={isSelected} onChange={() => toggleOne(sub.id)} className="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                       </td>
@@ -2596,14 +2680,15 @@ export function SubscriptionsTable({
                       <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-1.5">
                           {sub.zohoItemName?.toLowerCase().includes('google workspace') && (
-                            <GoogleResellerButton domainId={sub.domain.id} domainName={sub.domain.domainName} googleCustomerId={sub.domain.googleCustomerId} showAlert={sub.subscriptionCategory === 'google_workspace' && sub._count.googleResellerMatches === 0} />
+                            <GoogleResellerButton domainId={sub.domain.id} domainName={sub.domain.domainName} googleCustomerId={sub.domain.googleCustomerId} showAlert={sub.subscriptionCategory === 'google_workspace' && sub._count.googleResellerMatches === 0} onOpenChange={rowPopupHandler(sub.id)} />
                           )}
-                          <RowCommentsButton subscriptionId={sub.id} commentCount={sub._count.comments} />
-                          <RefreshZohoButton subscriptionId={sub.id} domainName={sub.domain.domainName} zohoCustomerId={sub.zohoCustomerId} orgZohoId={sub.organization.zohoOrgId} orgDataCenter={sub.organization.dataCenter} />
+                          <RowCommentsButton subscriptionId={sub.id} commentCount={sub._count.comments} onOpenChange={rowPopupHandler(sub.id)} />
+                          <RefreshZohoButton subscriptionId={sub.id} domainName={sub.domain.domainName} zohoCustomerId={sub.zohoCustomerId} orgZohoId={sub.organization.zohoOrgId} orgDataCenter={sub.organization.dataCenter}
+                            onOpenChange={rowPopupHandler(sub.id)} />
                           <EditSubscriptionButton iconOnly subscriptionId={sub.id} itemId={sub.zohoItemId} itemName={sub.zohoItemName ?? ''} orgId={sub.organization.id}
                             quantity={Number(sub.quantity)} currency={sub.currency ?? 'INR'} exchangeRate={Number(sub.exchangeRate ?? 1)} billingCycle={sub.billingCycle}
                             price={Number(sub.subscriptionPrice)} nextRenewalPrice={sub.nextRenewalPrice !== null ? Number(sub.nextRenewalPrice) : null}
-                            startDate={sub.startDate} endDate={sub.endDate} autoRenew={sub.autoRenew} lastQuoteNumber={sub.lastQuoteNumber} lastInvoiceNumber={sub.lastInvoiceNumber} />
+                            startDate={sub.startDate} endDate={sub.endDate} autoRenew={sub.autoRenew} lastQuoteNumber={sub.lastQuoteNumber} lastInvoiceNumber={sub.lastInvoiceNumber} onOpenChange={rowPopupHandler(sub.id)} />
                         </div>
                       </td>
                     </tr>

@@ -117,6 +117,7 @@ export class ZohoController {
     @Query('date_end')   dateEnd?: string,
     @Query('status')     status?: string,
     @Query('customer_id') customerId?: string,
+    @Query('customer_name') customerName?: string,
     @Query('reference_number') referenceNumber?: string,
     @Query('business_type') businessType?: string,
     @Query('service_expiry_from') expiryFrom?: string,
@@ -124,7 +125,7 @@ export class ZohoController {
     @Query('page')       page?: string,
   ) {
     return this.zoho.fetchInvoicesForImport(id, {
-      dateStart, dateEnd, status, customerId, referenceNumber,
+      dateStart, dateEnd, status, customerId, customerName, referenceNumber,
       businessType, expiryFrom, expiryTo, page: page ? Number(page) : 1,
     });
   }
@@ -140,6 +141,7 @@ export class ZohoController {
     @Query('date_end')   dateEnd?: string,
     @Query('status')     status?: string,
     @Query('customer_id') customerId?: string,
+    @Query('customer_name') customerName?: string,
     @Query('reference_number') referenceNumber?: string,
     @Query('business_type') businessType?: string,
     @Query('service_expiry_from') expiryFrom?: string,
@@ -147,7 +149,7 @@ export class ZohoController {
     @Query('page')       page?: string,
   ) {
     return this.zoho.fetchEstimatesForImport(id, {
-      dateStart, dateEnd, status, customerId, referenceNumber,
+      dateStart, dateEnd, status, customerId, customerName, referenceNumber,
       businessType, expiryFrom, expiryTo, page: page ? Number(page) : 1,
     });
   }

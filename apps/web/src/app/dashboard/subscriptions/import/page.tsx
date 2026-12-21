@@ -144,6 +144,7 @@ function ImportSubscriptionsInner() {
   const [dateStart,   setDateStart]   = useState('');
   const [dateEnd,     setDateEnd]     = useState('');
   const [status,      setStatus]      = useState(preDocSrc === 'estimates' ? 'accepted' : 'paid');
+  const [customerName, setCustomerName] = useState('');
   const [refNumber,   setRefNumber]   = useState(preRefNum);
   const [docSource,   setDocSource]   = useState<'invoices' | 'estimates'>(preDocSrc);
   const [businessTypes, setBusinessTypes] = useState<string[]>([]);
@@ -289,6 +290,7 @@ function ImportSubscriptionsInner() {
     if (status)    params.set('status', status);
     if (dateStart) params.set('date_start', dateStart);
     if (dateEnd)   params.set('date_end', dateEnd);
+    if (customerName.trim()) params.set('customer_name', customerName.trim());
     if (refNumber.trim()) params.set('reference_number', refNumber.trim());
     if (businessTypes.length) params.set('business_type', businessTypes.join(','));
     if (expiryFrom)   params.set('service_expiry_from', expiryFrom);
@@ -586,6 +588,11 @@ function ImportSubscriptionsInner() {
             </label>
             <input type="date" value={dateEnd} onChange={(e) => setDateEnd(e.target.value)}
               className={`w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${!dateEnd ? 'border-red-300 bg-red-50' : 'border-slate-300'}`} />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Customer Name</label>
+            <input type="text" value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Acme Corp…"
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">Invoice / Quote No.</label>

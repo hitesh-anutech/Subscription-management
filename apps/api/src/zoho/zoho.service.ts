@@ -634,6 +634,7 @@ export class ZohoService {
     dateEnd?: string;
     status?: string;
     customerId?: string;
+    customerName?: string;
     referenceNumber?: string;
     businessType?: string;
     expiryFrom?: string;
@@ -650,6 +651,7 @@ export class ZohoService {
     if (filters.dateEnd)         params.date_end      = filters.dateEnd;
     if (filters.status)          params.status        = filters.status;
     if (filters.customerId)      params.customer_id   = filters.customerId;
+    if (filters.customerName)    params.customer_name_contains = filters.customerName;
     if (filters.referenceNumber) params.invoice_number = filters.referenceNumber;
 
     const listResp = await client.get<{
@@ -756,6 +758,7 @@ export class ZohoService {
     dateEnd?: string;
     status?: string;
     customerId?: string;
+    customerName?: string;
     referenceNumber?: string;
     businessType?: string;
     expiryFrom?: string;
@@ -769,6 +772,7 @@ export class ZohoService {
     if (filters.dateEnd)         params.date_end        = filters.dateEnd;
     if (filters.status)          params.status          = filters.status;
     if (filters.customerId)      params.customer_id     = filters.customerId;
+    if (filters.customerName)    params.customer_name_contains = filters.customerName;
     if (filters.referenceNumber) params.estimate_number = filters.referenceNumber;
 
     const listResp = await client.get<{
@@ -1800,6 +1804,87 @@ export class ZohoService {
 
     // ── Annotate with DB-linked subscriptions ─────────────────────────────
     return { docs: await this.annotateWithLinkedSubs(orgId, zohoCustomerId, docs), fromCache: false };
+  }
+
+  /**
+   * Fetch + persist line items (domain / start / end / qty / rate) for every cached
+   * doc of a customer that doesn't already have them. Unlike the lazy, fire-and-forget
+   * line fetch in getZohoDocLineItems, this AWAITS the DB writes so the caller can read
+   * the lines back immediately. Docs that already have lines are skipped (no Zoho call).
+   *
+   * getCustomerZohoDocs only upserts doc *headers*; the domain lives on line items,
+   * so any domain-filtered view (e.g. the subscription "Zoho Docs" popup) must call
+   * this first or it will find nothing to match against.
+   */
+  async ensureCustomerDocLines(orgId: string, zohoCustomerId: string): Promise<void> {
+    const docs = await this.prisma.zohoCustomerDoc.findMany({
+      where: { organizationId: orgId, zohoCustomerId },
+      select: { id: true, quoteId: true, invoiceId: true, _count: { select: { lines: true } } },
+    });
+    const missing = docs.filter((d) => d._count.lines === 0 && (d.quoteId || d.invoiceId));
+    if (missing.length === 0) return;
+
+    const fm = await this.getItemFieldMappings(orgId, 'items');
+    const domainCf    = fm.domain_name ?? 'cf_domain_name';
+    const startDateCf = fm.start_date  ?? 'cf_subscription_start_date';
+    const endDateCf   = fm.end_date    ?? 'cf_subscription_end_date';
+
+    type CfEntry = { api_name: string; value: string | number };
+    const cfVal = (cfs: CfEntry[] | undefined, key: string): string => {
+      const f = cfs?.find((c) => c.api_name === key);
+      return f?.value != null ? String(f.value) : '';
+    };
+    const parseDate = (val: string): string => {
+      if (!val || /^\d{4}-\d{2}-\d{2}$/.test(val)) return val;
+      const p = val.split('/');
+      return p.length === 3 ? `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}` : val;
+    };
+
+    type DocDetail = {
+      line_items: Array<{
+        item_id?: string; name: string; quantity: number; rate: number;
+        item_custom_fields?: CfEntry[]; custom_fields?: CfEntry[];
+      }>;
+    };
+
+    // Fetch Zoho detail per doc + persist its lines, capped so we don't hammer the API.
+    const CHUNK = 8;
+    for (let i = 0; i < missing.length; i += CHUNK) {
+      const batch = missing.slice(i, i + CHUNK);
+      await Promise.allSettled(
+        batch.map(async (docRow) => {
+          // Prefer the quote for line/domain custom fields (docKey = quoteId ?? invoiceId).
+          const kind: 'estimate' | 'invoice' = docRow.quoteId ? 'estimate' : 'invoice';
+          const zohoId = docRow.quoteId ?? docRow.invoiceId;
+          if (!zohoId) return;
+
+          const detail = await this.getDocDetailCached<DocDetail>(orgId, kind, zohoId);
+          const lineItems = detail?.line_items ?? [];
+          if (lineItems.length === 0) return;
+
+          const rows = lineItems.map((li, idx) => {
+            const cfs = li.item_custom_fields ?? li.custom_fields ?? [];
+            return {
+              docId:     docRow.id,
+              lineOrder: idx,
+              name:      li.name,
+              qty:       li.quantity,
+              rate:      li.rate,
+              // Trim: Zoho CF values sometimes carry a stray trailing space that
+              // would otherwise break exact domain matching downstream.
+              domain:    cfVal(cfs, domainCf).trim() || null,
+              startDate: parseDate(cfVal(cfs, startDateCf)) || null,
+              endDate:   parseDate(cfVal(cfs, endDateCf)) || null,
+            };
+          });
+
+          await this.prisma.$transaction(async (tx) => {
+            await tx.zohoCustomerDocLine.deleteMany({ where: { docId: docRow.id } });
+            await tx.zohoCustomerDocLine.createMany({ data: rows });
+          });
+        }),
+      );
+    }
   }
 
   /**

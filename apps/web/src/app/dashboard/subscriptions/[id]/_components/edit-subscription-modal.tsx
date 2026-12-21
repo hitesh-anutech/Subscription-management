@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useFormState, useFormStatus } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { updateSubscriptionAction } from '../actions';
@@ -51,6 +51,7 @@ interface Props {
   lastQuoteNumber: string | null;
   lastInvoiceNumber: string | null;
   iconOnly?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 function toDateInput(iso: string) {
@@ -76,6 +77,11 @@ export function EditSubscriptionButton(props: Props) {
   const [currency, setCurrency] = useState(props.currency || 'INR');
   const [selectedItem, setSelectedItem] = useState({ id: props.itemId, name: props.itemName });
   const router = useRouter();
+
+  // Notify parent (for row highlight) only when `open` changes.
+  const onOpenChangeRef = useRef(props.onOpenChange);
+  onOpenChangeRef.current = props.onOpenChange;
+  useEffect(() => { onOpenChangeRef.current?.(open); }, [open]);
 
   const sym = currencySymbol(currency);
   const isNonINR = currency !== 'INR';
