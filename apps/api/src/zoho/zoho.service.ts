@@ -1712,14 +1712,54 @@ export class ZohoService {
     const invoices  = invRes.status  === 'fulfilled' ? (invRes.value?.invoices  ?? []) : [];
 
     // ── Primary pairing: invoice.estimate_id → estimate ──────────────────
+    // NOTE: the /invoices LIST endpoint does NOT return estimate_id (only the
+    // invoice DETAIL does), so this map is almost always empty — kept for safety.
     const invByEstId = new Map<string, InvItem>();
     for (const inv of invoices) {
       if (inv.estimate_id) invByEstId.set(inv.estimate_id, inv);
     }
 
+    // ── Reliable pairing via estimate detail → invoice_ids ───────────────
+    // The estimate DETAIL exposes invoice_ids[] — the authoritative link Zoho sets
+    // when a quote is converted to an invoice, independent of any date gap between
+    // the two. Resolve it for every "invoiced" estimate the list-level link missed.
+    // Details are served from a 10-min cache (shared with ensureCustomerDocLines),
+    // so repeat syncs add no network cost.
+    const invById = new Map(invoices.map(i => [i.invoice_id, i]));
+    type EstDetail = { invoice_ids?: string[] };
+    type InvDetail = {
+      invoice_id?: string; invoice_number: string; date: string; status: string;
+      total: number; balance?: number; custom_fields?: CfEntry[];
+    };
+
+    const needLink = estimates.filter(e => e.status === 'invoiced' && !invByEstId.has(e.estimate_id));
+    const LINK_CHUNK = 8;
+    for (let i = 0; i < needLink.length; i += LINK_CHUNK) {
+      const batch = needLink.slice(i, i + LINK_CHUNK);
+      await Promise.allSettled(batch.map(async (est) => {
+        const detail = await this.getDocDetailCached<EstDetail>(orgId, 'estimate', est.estimate_id);
+        const invId = detail?.invoice_ids?.[0];
+        if (!invId) return;
+        let inv = invById.get(invId);
+        if (!inv) {
+          // Converted invoice is outside the fetched list (older / beyond 100) — fetch it directly.
+          const d = await this.getDocDetailCached<InvDetail>(orgId, 'invoice', invId);
+          if (!d) return;
+          inv = {
+            invoice_id: d.invoice_id ?? invId, invoice_number: d.invoice_number,
+            date: d.date, status: d.status, total: d.total, balance: d.balance,
+            custom_fields: d.custom_fields,
+          };
+          invById.set(invId, inv);
+        }
+        invByEstId.set(est.estimate_id, inv);
+      }));
+    }
+
     // ── Secondary pairing: "invoiced" estimates + standalone invoices by total+date ──
-    // Covers cases where Zoho didn't set estimate_id on the converted invoice
-    // (e.g. invoice created manually after the estimate was marked invoiced).
+    // Last-resort heuristic for the rare case where the estimate has no invoice_ids
+    // link at all (e.g. invoice created manually, not converted). Matches by exact
+    // amount within a wide window since proforma→invoice gaps can be several months.
     const primaryPairedInvIds = new Set([...invByEstId.values()].map(i => i.invoice_id));
     const standaloneInvoices  = invoices.filter(inv => !inv.estimate_id && !primaryPairedInvIds.has(inv.invoice_id));
     const usedSecondaryInvIds = new Set<string>();
@@ -1732,8 +1772,8 @@ export class ZohoService {
       const candidates = standaloneInvoices
         .filter(inv =>
           !usedSecondaryInvIds.has(inv.invoice_id) &&
-          Math.abs((inv.total ?? 0) - (est.total ?? 0)) < 1 &&           // same amount
-          Math.abs(new Date(inv.date).getTime() - estDate) < 90 * 86_400_000, // within 90 days
+          Math.abs((inv.total ?? 0) - (est.total ?? 0)) < 1 &&            // same amount
+          Math.abs(new Date(inv.date).getTime() - estDate) < 370 * 86_400_000, // within ~1 year
         )
         .sort((a, b) =>
           Math.abs(new Date(a.date).getTime() - estDate) - Math.abs(new Date(b.date).getTime() - estDate),
@@ -1791,7 +1831,7 @@ export class ZohoService {
     docs.sort((a, b) =>
       (b.quoteDate ?? b.invoiceDate ?? '').localeCompare(a.quoteDate ?? a.invoiceDate ?? ''));
 
-    // ── Persist to DB (upsert — never delete, additive) ───────────────────
+    // ── Persist to DB (upsert — additive) ─────────────────────────────────
     const now = new Date();
     await Promise.allSettled(docs.map(doc => {
       const docKey = doc.quoteId ?? doc.invoiceId!;
@@ -1801,6 +1841,20 @@ export class ZohoService {
         update: { ...doc, syncedAt: now },
       });
     }));
+
+    // Clean up stale standalone invoice rows (docKey = invoiceId) for invoices now
+    // merged under their quote (docKey = quoteId). Before reliable pairing these were
+    // cached as separate invoice-only docs; leaving them would show a duplicate card.
+    // Their line items cascade-delete via FK.
+    const mergedInvoiceIds = docs
+      .filter(d => d.quoteId && d.invoiceId)
+      .map(d => d.invoiceId!)
+      .filter(Boolean);
+    if (mergedInvoiceIds.length > 0) {
+      await this.prisma.zohoCustomerDoc.deleteMany({
+        where: { organizationId: orgId, zohoCustomerId, docKey: { in: mergedInvoiceIds } },
+      }).catch(() => { /* non-critical cleanup */ });
+    }
 
     // ── Annotate with DB-linked subscriptions ─────────────────────────────
     return { docs: await this.annotateWithLinkedSubs(orgId, zohoCustomerId, docs), fromCache: false };
