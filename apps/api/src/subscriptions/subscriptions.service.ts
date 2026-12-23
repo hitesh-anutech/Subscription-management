@@ -1592,12 +1592,13 @@ export class SubscriptionsService {
       throw new BadRequestException('Either domainId or domainName must be provided');
     }
 
-    // Origin quote number for the Fresh order-history entry (internal QQ number;
-    // there is no Zoho estimate for a fresh conversion, so quoteId stays null).
+    // Origin quote for the Fresh order-history entry: the internal QQ number, plus
+    // the Zoho Proforma (estimate) when the quote went through the proforma path
+    // (quoteId stays null for a fresh conversion — the proforma lives in proforma_id).
     const originQuote = dto.originQuickQuoteId
       ? await this.prisma.quickQuote.findUnique({
           where: { id: dto.originQuickQuoteId },
-          select: { quoteNumber: true },
+          select: { quoteNumber: true, zohoProformaId: true, zohoProformaNumber: true, proformaCreatedAt: true },
         })
       : null;
 
@@ -1659,6 +1660,10 @@ export class SubscriptionsService {
             currency:         createdSub.currency,
             renewalStatus:    dto.lastInvoiceId ? 'Invoiced' : 'Quoted',
             quoteNumber:      originQuote?.quoteNumber,
+            // Zoho Proforma (estimate) when the fresh quote used the proforma path.
+            proformaId:       originQuote?.zohoProformaId,
+            proformaNumber:   originQuote?.zohoProformaNumber,
+            proformaDate:     originQuote?.proformaCreatedAt ?? undefined,
             invoiceId:        dto.lastInvoiceId,
             invoiceNumber:    dto.lastInvoiceNumber,
             invoiceDate:      dto.lastInvoiceDate ? new Date(dto.lastInvoiceDate) : null,
@@ -1996,6 +2001,9 @@ export class SubscriptionsService {
                 invoiceId:     quote.zohoEstimateId,
                 invoiceNumber: quote.zohoEstimateNumber ?? undefined,
                 invoiceDate:   (quote.pushedToZohoAt ?? today).toISOString().split('T')[0],
+                // Zoho Proforma (estimate) when the quote used the proforma path.
+                proformaId:     quote.zohoProformaId ?? undefined,
+                proformaNumber: quote.zohoProformaNumber ?? undefined,
                 startDate:     startIso,
                 endDate:       endIso,
                 quantity:      d.qty ?? 1,
@@ -2174,6 +2182,8 @@ export class SubscriptionsService {
         quoteId:            h.quoteId,
         quoteNumber:        h.quoteNumber,
         quoteDate:          h.quoteDate ? new Date(h.quoteDate) : null,
+        proformaId:         h.proformaId,
+        proformaNumber:     h.proformaNumber,
         zohoEstimateStatus: h.quoteStatus,
         zohoInvoiceStatus:  h.invoiceStatus,
         invoiceId:        h.invoiceId,

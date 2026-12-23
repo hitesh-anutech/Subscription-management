@@ -21,6 +21,10 @@ interface SubItem {
 export interface PostConvert {
   invoice: { id: string | null; number: string | null; status: string };
   zohoInvoiceUrl: string | null;
+  /** App quote number (QQ-…) — the first step of the Fresh series. */
+  appQuoteNumber?: string | null;
+  /** Zoho Proforma Invoice (Estimate) when the proforma path was used; null for the direct path. */
+  proforma?: { id: string | null; number: string | null; url: string | null } | null;
   existingSubscriptionId: string | null;
   /** Convert-time choice: 'create_now' | 'later' | 'never' (backend maps null → 'later') */
   subscriptionDecision: string;
@@ -158,10 +162,11 @@ export function ConvertedInvoiceActions({ quoteId, info }: { quoteId: string; in
           />
         )}
 
-        {/* App-rendered quote sheet (the quote as designed in-app) */}
+        {/* App-rendered quote sheet (our own layout + app quote number) */}
         <a href={`/quotes/${quoteId}/print`} target="_blank" rel="noopener noreferrer"
+          title="App ka apna quote sheet (app quote number + layout)"
           className="px-3.5 py-2 border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium rounded-lg">
-          📄 Quote Sheet
+          📄 App Quote
         </a>
       </div>
       {/* One-time deal: subscription intentionally skipped — leave an undo path */}

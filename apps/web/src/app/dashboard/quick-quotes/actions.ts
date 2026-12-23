@@ -139,6 +139,46 @@ export async function emailQuoteInvoiceAction(
   }
 }
 
+/**
+ * Create a Zoho Proforma Invoice (Estimate) for the quote instead of a Tax Invoice.
+ * The quote moves to 'Proforma_Created'; convert it to a Tax Invoice afterwards.
+ */
+export async function createProformaForQuoteAction(
+  quoteId: string,
+): Promise<{ ok?: boolean; error?: string; zohoProformaId?: string; zohoProformaNumber?: string | null }> {
+  const cookieStore = await cookies();
+  const api = createServerApi(cookieStore.get(SESSION_COOKIE)?.value ?? '');
+  try {
+    const data = await api.post<{ zohoProformaId: string; zohoProformaNumber: string | null }>(
+      `/conversions/quote/${quoteId}/create-proforma`,
+      { items: [] },
+    );
+    revalidatePath(`/dashboard/quick-quotes/${quoteId}`);
+    return { ok: true, ...data };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Proforma create नहीं हो पाई' };
+  }
+}
+
+/** Convert the quote's Zoho Proforma (Estimate) into a Tax Invoice. */
+export async function convertProformaToInvoiceAction(
+  quoteId: string,
+): Promise<{ ok?: boolean; error?: string; invoiceNumber?: string | null }> {
+  const cookieStore = await cookies();
+  const api = createServerApi(cookieStore.get(SESSION_COOKIE)?.value ?? '');
+  try {
+    const data = await api.post<{ invoiceNumber: string | null }>(
+      `/conversions/quote/${quoteId}/convert-proforma-to-invoice`,
+      {},
+    );
+    revalidatePath(`/dashboard/quick-quotes/${quoteId}`);
+    revalidatePath('/dashboard/subscriptions');
+    return { ok: true, invoiceNumber: data.invoiceNumber ?? null };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Convert नहीं हो पाया' };
+  }
+}
+
 /** Change the convert-time subscription decision (undo "never", or mark one-time later). */
 export async function setSubscriptionDecisionAction(
   quoteId: string,

@@ -45,6 +45,24 @@ export class ConversionsController {
     return this.service.createInvoiceForQuote(quoteId, dto);
   }
 
+  /** POST /api/conversions/quote/:quoteId/create-proforma — create a Zoho Proforma Invoice (Estimate) instead of a Tax Invoice */
+  @Post('quote/:quoteId/create-proforma')
+  createProforma(@Param('quoteId') quoteId: string, @Body() dto: CreateInvoiceDto) {
+    return this.service.createProformaForQuote(quoteId, dto);
+  }
+
+  /** GET /api/conversions/quote/:quoteId/proforma-info — proforma (estimate) link + convert info for the Proforma_Created stage */
+  @Get('quote/:quoteId/proforma-info')
+  proformaInfo(@Param('quoteId') quoteId: string) {
+    return this.service.getProformaInfo(quoteId);
+  }
+
+  /** POST /api/conversions/quote/:quoteId/convert-proforma-to-invoice — convert the Proforma (Estimate) into a Tax Invoice */
+  @Post('quote/:quoteId/convert-proforma-to-invoice')
+  convertProforma(@Param('quoteId') quoteId: string) {
+    return this.service.convertQuoteProformaToInvoice(quoteId);
+  }
+
   /** POST /api/conversions/quote/:quoteId/subscription-decision — change the convert-time choice (undo "never" etc.) */
   @Post('quote/:quoteId/subscription-decision')
   setSubscriptionDecision(@Param('quoteId') quoteId: string, @Body() dto: SetSubscriptionDecisionDto) {

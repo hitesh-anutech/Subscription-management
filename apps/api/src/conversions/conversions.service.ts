@@ -651,6 +651,287 @@ export class ConversionsService {
   }
 
   // ------------------------------------------------------------------
+  // Proforma path: Quote → Zoho Proforma Invoice (Estimate) → Tax Invoice
+  // ------------------------------------------------------------------
+
+  /**
+   * Create a Zoho **Estimate** (the org's "Proforma Invoice" template) for a quote,
+   * instead of a Tax Invoice directly. Mirrors createInvoiceForQuote but posts to
+   * /estimates. The intermediate estimate is stored on zohoProformaId/Number and the
+   * quote moves to status 'Proforma_Created'. Later converted via
+   * convertQuoteProformaToInvoice (which fills the zohoEstimateId invoice slot).
+   *
+   * dto.items (optional, may be empty) aligns with the quote's subscription items;
+   * when empty, each line uses the quote item's own dates / today + one cycle.
+   */
+  async createProformaForQuote(quoteId: string, dto: CreateInvoiceDto) {
+    const quote = await this.prisma.quickQuote.findUnique({
+      where: { id: quoteId },
+      include: { items: true, lead: true },
+    });
+    if (!quote) throw new NotFoundException(`Quote ${quoteId} not found`);
+
+    const zohoCustomerId = quote.zohoCustomerId ?? quote.lead?.convertedToZohoCustomerId ?? null;
+    if (!zohoCustomerId) {
+      throw new BadRequestException('Customer Zoho ID missing — conversion pehle complete karo');
+    }
+    if (quote.zohoEstimateId) {
+      throw new BadRequestException(`Invoice already exists: ${quote.zohoEstimateNumber ?? quote.zohoEstimateId}`);
+    }
+    if (quote.zohoProformaId) {
+      throw new BadRequestException(`Proforma already exists: ${quote.zohoProformaNumber ?? quote.zohoProformaId}`);
+    }
+
+    const orgId = quote.targetOrganizationId;
+    const zohoClient = await this.zoho.clientFor(orgId);
+    const today = new Date();
+    const todayIso = today.toISOString().split('T')[0];
+
+    // Per-item conv array aligned with quote.items (same logic as createInvoiceForQuote).
+    const subItems = quote.items.filter((it) => it.isSubscription);
+    const convs: { domainName: string; startIso: string; endIso: string; costPrice?: number }[] = quote.items.map((item) => {
+      const subIdx = subItems.indexOf(item);
+      const dtoItem = subIdx >= 0 ? (dto.items[subIdx] ?? dto.items[0]) : (dto.items[0]);
+      const startIso = dtoItem?.startDate
+        ?? (item.serviceStartDate ? item.serviceStartDate.toISOString().split('T')[0] : todayIso);
+      const cycle = dtoItem?.billingCycle ?? String(item.billingCycle ?? 'annual');
+      return {
+        domainName: dtoItem?.domainName ?? item.primaryDomain ?? '',
+        startIso,
+        endIso: dtoItem?.endDate
+          ?? (item.serviceEndDate ? item.serviceEndDate.toISOString().split('T')[0] : addCycle(new Date(startIso), cycle).toISOString().split('T')[0]),
+        costPrice: dtoItem?.costPrice ?? (item.costPrice != null ? Number(item.costPrice) : undefined),
+      };
+    });
+
+    const primary = quote.items.find((i) => i.isSubscription) ?? quote.items[0];
+    const primaryIdx = quote.items.indexOf(primary!);
+    const primaryConv = convs[primaryIdx] ?? convs[0];
+    const primarySubIdx = subItems.findIndex((i) => i === primary);
+    const billingEnum = dto.items[primarySubIdx >= 0 ? primarySubIdx : 0]?.billingCycle
+      ?? String(primary?.billingCycle ?? 'annual');
+
+    const { options: billingOpts } = await this.zoho.getBillingOptions(orgId);
+    const subsPeriodLabel = billingOpts.find((o) => o.value === billingEnum)?.label
+      ?? CONV_CYCLE_LABELS[billingEnum]
+      ?? '';
+    const businessTypeLabel = await this.zoho.getBusinessTypeLabel(orgId, 'Fresh');
+
+    const primaryDomains = primary ? getDomainList(primary) : null;
+    const estimateCf = await this.zoho.buildCustomFields(orgId, 'estimates', {
+      domain_name:    primaryDomains ? domainSummary(primaryDomains) : (primaryConv.domainName || ''),
+      business_type:  businessTypeLabel,
+      billing_period: subsPeriodLabel,
+      service_expiry: primaryConv.endIso,
+      start_date:     primaryConv.startIso,
+      end_date:       primaryConv.endIso,
+      quantity:       primary ? String(Number(primary.quantity)) : '',
+      unit_price:     primary ? String(Number(primary.unitPrice)) : '',
+    });
+
+    const expiryIso = quote.expiryDate
+      ? quote.expiryDate.toISOString().split('T')[0]
+      : addCycle(today, 'annual').toISOString().split('T')[0];
+
+    const estimatePayload = {
+      customer_id:   zohoCustomerId,
+      date:          todayIso,
+      expiry_date:   expiryIso,
+      reference_number: `${primaryDomains ? domainSummary(primaryDomains) : (primaryConv.domainName || quote.quoteNumber)} (Fresh)`,
+      line_items:    await this.buildInvoiceLineItems(orgId, quote.items, convs),
+      ...(estimateCf.length ? { custom_fields: estimateCf } : {}),
+      notes:         quote.notesToCustomer ?? '',
+      terms:         quote.termsAndConditions ?? '',
+    };
+
+    let zohoEstimateId: string;
+    let zohoEstimateNumber: string | null;
+    try {
+      const estResp = await zohoClient.post<{ estimate: { estimate_id: string; estimate_number: string } }>(
+        '/estimates', estimatePayload,
+      );
+      zohoEstimateId     = estResp.estimate?.estimate_id;
+      zohoEstimateNumber = estResp.estimate?.estimate_number ?? null;
+      if (!zohoEstimateId) throw new Error('Zoho did not return estimate_id');
+    } catch (err) {
+      const zohoBody = (err as { response?: { data?: { code?: number; message?: string } } })?.response?.data;
+      const raw = zohoBody?.message ?? (err instanceof Error ? err.message : String(err));
+      const msg = /mandatory|required|cf_|custom field/i.test(raw)
+        ? `Zoho ne field reject kiya — Settings → Custom Field Mapping me mandatory fields map karke dobara try karo. (Zoho: ${raw})`
+        : `Zoho proforma (estimate) create nahi hui: ${raw}`;
+      this.logger.error(`createProformaForQuote failed for quote ${quote.quoteNumber ?? quoteId}: ${raw}`);
+      throw new BadRequestException(msg);
+    }
+
+    this.logger.log(`✓ Proforma (estimate) created for quote ${quote.quoteNumber ?? quoteId}: ${zohoEstimateNumber}`);
+
+    // Annexure PDFs for bulk-domain lines (≥100 domains) — same as invoice path.
+    await this.finalizeBulkInvoiceExtras(
+      orgId,
+      { id: quoteId, quoteNumber: quote.quoteNumber ?? quoteId, items: quote.items },
+      zohoEstimateId,
+      zohoEstimateNumber,
+    );
+
+    // Persist the convert-time service dates onto the quote items (same as invoice path).
+    if (quote.items.length > 0) {
+      await this.prisma.$transaction(
+        quote.items.map((item, idx) => {
+          const c = convs[idx] ?? convs[0];
+          return this.prisma.quickQuoteItem.update({
+            where: { id: item.id },
+            data: { serviceStartDate: new Date(c.startIso), serviceEndDate: new Date(c.endIso) },
+          });
+        }),
+      );
+    }
+
+    await this.prisma.quickQuote.update({
+      where: { id: quoteId },
+      data: {
+        status:             'Proforma_Created',
+        zohoProformaId:     zohoEstimateId,
+        zohoProformaNumber: zohoEstimateNumber,
+        proformaCreatedAt:  new Date(),
+      },
+    });
+
+    // Backfill any Fresh renewal_history row that already exists for a linked subscription.
+    const linkedSubs = await this.prisma.subscription.findMany({
+      where: { originQuickQuoteId: quoteId },
+      select: { id: true },
+    });
+    if (linkedSubs.length) {
+      await this.prisma.renewalHistory.updateMany({
+        where: { subscriptionId: { in: linkedSubs.map((s) => s.id) }, businessType: 'Fresh', proformaId: null },
+        data: { proformaId: zohoEstimateId, proformaNumber: zohoEstimateNumber ?? undefined, proformaDate: new Date() },
+      });
+    }
+
+    return { zohoProformaId: zohoEstimateId, zohoProformaNumber: zohoEstimateNumber };
+  }
+
+  /**
+   * Convert a quote's Zoho Proforma (Estimate) into a Tax Invoice via Zoho's native
+   * estimate→invoice API. The resulting invoice is stored on the quote's
+   * zohoEstimateId/Number slot (the final-doc convention the post-convert email/refresh
+   * plumbing already reads), and the quote moves to 'Pushed_To_Zoho'.
+   */
+  async convertQuoteProformaToInvoice(quoteId: string) {
+    const quote = await this.prisma.quickQuote.findUnique({
+      where: { id: quoteId },
+      include: { items: true, lead: true },
+    });
+    if (!quote) throw new NotFoundException(`Quote ${quoteId} not found`);
+    if (!quote.zohoProformaId) {
+      throw new BadRequestException('Is quote ki koi Proforma (estimate) nahi bani — pehle Proforma Invoice banao');
+    }
+    if (quote.zohoEstimateId) {
+      throw new BadRequestException(`Invoice already exists: ${quote.zohoEstimateNumber ?? quote.zohoEstimateId}`);
+    }
+
+    const orgId = quote.targetOrganizationId;
+    const client = await this.zoho.clientFor(orgId);
+
+    let zohoInvoiceId: string;
+    let zohoInvoiceNumber: string | null = null;
+    let zohoInvoiceDate: string | null = null;
+    try {
+      const estResp = await client.get<{ estimate: any }>(`/estimates/${quote.zohoProformaId}`);
+      const est = estResp.estimate;
+      if (!est) throw new Error('Estimate not found in Zoho');
+
+      const payload = {
+        customer_id:          est.customer_id,
+        invoiced_estimate_id: est.estimate_id,
+        line_items: (est.line_items ?? []).map((item: any) => ({
+          item_id:         item.item_id,
+          name:            item.name,
+          description:     item.description,
+          rate:            item.rate,
+          quantity:        item.quantity,
+          discount:        item.discount,
+          discount_amount: item.discount_amount,
+          tax_id:          item.tax_id,
+        })),
+        notes: est.notes,
+        terms: est.terms,
+        // custom_fields intentionally omitted — let Zoho copy only the supported ones.
+      };
+
+      const resp = await client.post<{ invoice: { invoice_id: string; invoice_number: string; date?: string } }>(
+        `/invoices?estimate_id=${quote.zohoProformaId}`,
+        payload,
+      );
+      if (!resp.invoice?.invoice_id) throw new Error('No invoice_id in response');
+      zohoInvoiceId     = resp.invoice.invoice_id;
+      zohoInvoiceNumber = resp.invoice.invoice_number ?? null;
+      zohoInvoiceDate   = resp.invoice.date ?? null;
+    } catch (err) {
+      const zohoBody = (err as { response?: { data?: { message?: string } } })?.response?.data;
+      const raw = zohoBody?.message ?? (err instanceof Error ? err.message : String(err));
+      this.logger.error(`convertQuoteProformaToInvoice failed for quote ${quote.quoteNumber ?? quoteId}: ${raw}`);
+      throw new BadRequestException(`Zoho conversion failed: ${raw}`);
+    }
+
+    // Mark the estimate accepted (keeps the Proforma clean in Zoho).
+    try {
+      await client.post(`/estimates/${quote.zohoProformaId}/status/accepted`, {});
+    } catch {
+      this.logger.warn(`Failed to mark estimate ${quote.zohoProformaId} accepted, but conversion succeeded.`);
+    }
+
+    this.logger.log(`✓ Proforma ${quote.zohoProformaNumber} → Invoice ${zohoInvoiceNumber} for quote ${quote.quoteNumber ?? quoteId}`);
+
+    // Store the invoice on the legacy "final doc" slot so all post-convert plumbing works.
+    await this.prisma.quickQuote.update({
+      where: { id: quoteId },
+      data: {
+        status:             'Pushed_To_Zoho',
+        zohoEstimateId:     zohoInvoiceId,
+        zohoEstimateNumber: zohoInvoiceNumber,
+        zohoInvoiceStatus:  'draft',
+        pushedToZohoAt:     new Date(),
+      },
+    });
+
+    await this.prisma.leadConversion.updateMany({
+      where: { quickQuoteId: quoteId, zohoEstimateId: null },
+      data:  { zohoEstimateId: zohoInvoiceId, zohoEstimateNumber: zohoInvoiceNumber ?? undefined },
+    });
+
+    // Backfill linked subscriptions + their Fresh renewal_history rows with the invoice.
+    const linkedSubs = await this.prisma.subscription.findMany({
+      where: { originQuickQuoteId: quoteId },
+      select: { id: true },
+    });
+    if (linkedSubs.length) {
+      const subIds = linkedSubs.map((s) => s.id);
+      await this.prisma.subscription.updateMany({
+        where: { id: { in: subIds }, lastInvoiceId: null },
+        data: {
+          lastInvoiceId:     zohoInvoiceId,
+          lastInvoiceNumber: zohoInvoiceNumber ?? undefined,
+          lastInvoiceDate:   zohoInvoiceDate ? new Date(zohoInvoiceDate) : new Date(),
+        },
+      });
+      await this.prisma.renewalHistory.updateMany({
+        where: { subscriptionId: { in: subIds }, businessType: 'Fresh', invoiceId: null },
+        data: {
+          invoiceId:      zohoInvoiceId,
+          invoiceNumber:  zohoInvoiceNumber ?? undefined,
+          invoiceDate:    zohoInvoiceDate ? new Date(zohoInvoiceDate) : new Date(),
+          proformaId:     quote.zohoProformaId,
+          proformaNumber: quote.zohoProformaNumber ?? undefined,
+          renewalStatus:  'Invoiced',
+        },
+      });
+    }
+
+    return { ok: true, invoiceId: zohoInvoiceId, invoiceNumber: zohoInvoiceNumber };
+  }
+
+  // ------------------------------------------------------------------
   // Post-conversion: the Zoho Invoice + next-step info for a Pushed_To_Zoho quote
   // ------------------------------------------------------------------
 
@@ -693,6 +974,16 @@ export class ConversionsService {
         status: quote.zohoInvoiceStatus ?? 'draft',
       },
       zohoInvoiceUrl: zohoOrgId ? `https://books.zoho.in/app/${zohoOrgId}#/invoices/${quote.zohoEstimateId}` : null,
+      // Full Fresh-sale series for the header: app quote → proforma (if any) → invoice.
+      appQuoteNumber: quote.quoteNumber,
+      proforma: quote.zohoProformaId
+        ? {
+            id: quote.zohoProformaId,
+            number: quote.zohoProformaNumber,
+            // Zoho Books' web route for estimates is `#/quotes/` (`#/estimates/` 404s).
+            url: zohoOrgId ? `https://books.zoho.in/app/${zohoOrgId}#/quotes/${quote.zohoProformaId}` : null,
+          }
+        : null,
       existingSubscriptionId: existingSub?.id ?? null,
       // Convert-time choice; null (pre-feature quotes) behaves like 'later' (button shows)
       subscriptionDecision: quote.subscriptionDecision ?? 'later',
@@ -719,6 +1010,34 @@ export class ConversionsService {
           serviceStartDate: item.serviceStartDate ? item.serviceStartDate.toISOString().split('T')[0] : null,
           serviceEndDate: item.serviceEndDate ? item.serviceEndDate.toISOString().split('T')[0] : null,
         })),
+      },
+    };
+  }
+
+  /**
+   * Info panel for a quote whose Proforma (Estimate) exists but is not yet invoiced
+   * (status 'Proforma_Created'): the Zoho estimate id/number/URL + PDF org id, so the
+   * UI can show the Proforma link and a "Convert to Tax Invoice" button.
+   */
+  async getProformaInfo(quoteId: string) {
+    const quote = await this.prisma.quickQuote.findUnique({
+      where: { id: quoteId },
+      include: { targetOrganization: { select: { zohoOrgId: true } } },
+    });
+    if (!quote) throw new NotFoundException(`Quote ${quoteId} not found`);
+    if (!quote.zohoProformaId) {
+      throw new BadRequestException('Is quote ki koi Proforma (estimate) nahi bani');
+    }
+    const zohoOrgId = quote.targetOrganization?.zohoOrgId ?? '';
+    return {
+      organizationId: quote.targetOrganizationId,
+      appQuoteNumber: quote.quoteNumber,
+      proforma: {
+        id: quote.zohoProformaId,
+        number: quote.zohoProformaNumber,
+        // Zoho Books' web route for estimates is `#/quotes/` (`#/estimates/` 404s).
+        url: zohoOrgId ? `https://books.zoho.in/app/${zohoOrgId}#/quotes/${quote.zohoProformaId}` : null,
+        createdAt: quote.proformaCreatedAt ? quote.proformaCreatedAt.toISOString() : null,
       },
     };
   }

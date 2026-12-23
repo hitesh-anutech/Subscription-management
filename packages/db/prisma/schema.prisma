@@ -95,6 +95,7 @@ enum QuoteStatus {
   Rejected
   Expired
   Revised
+  Proforma_Created
   Pushed_To_Zoho
   Cancelled
 }
@@ -573,8 +574,16 @@ model QuickQuote {
   revisionOfQuoteId               String?   @map("revision_of_quote_id") @db.Uuid
 
   // Zoho integration
+  // NOTE: zohoEstimateId/Number hold the final Zoho TAX INVOICE id/number (legacy
+  // naming — kept so all post-convert email/refresh plumbing keeps working). The
+  // optional proforma step below stores the intermediate Zoho ESTIMATE separately.
   zohoEstimateId                  String?   @map("zoho_estimate_id") @db.VarChar(80)
   zohoEstimateNumber              String?   @map("zoho_estimate_number") @db.VarChar(80)
+  // Optional Proforma Invoice step: the Zoho Estimate created from this quote
+  // before it is converted to a Tax Invoice (status Proforma_Created).
+  zohoProformaId                  String?   @map("zoho_proforma_id") @db.VarChar(80)
+  zohoProformaNumber              String?   @map("zoho_proforma_number") @db.VarChar(80)
+  proformaCreatedAt               DateTime? @map("proforma_created_at") @db.Timestamptz
   // Live status of the converted Zoho Invoice (draft/sent/paid/overdue/void), synced on demand
   zohoInvoiceStatus               String?   @map("zoho_invoice_status") @db.VarChar(30)
   pushedToZohoAt                  DateTime? @map("pushed_to_zoho_at") @db.Timestamptz
@@ -849,6 +858,11 @@ model RenewalHistory {
   quoteId                 String?   @map("quote_id") @db.VarChar(80)
   quoteNumber             String?   @map("quote_number") @db.VarChar(80)
   quoteDate               DateTime? @map("quote_date") @db.Date
+  // Optional Zoho Proforma Invoice (Estimate) in a Fresh-sale series:
+  // app quote (quoteNumber) → proforma (below) → tax invoice (invoiceId).
+  proformaId              String?   @map("proforma_id") @db.VarChar(80)
+  proformaNumber          String?   @map("proforma_number") @db.VarChar(80)
+  proformaDate            DateTime? @map("proforma_date") @db.Date
   invoiceId               String?   @map("invoice_id") @db.VarChar(80)
   invoiceNumber           String?   @map("invoice_number") @db.VarChar(80)
   invoiceDate             DateTime? @map("invoice_date") @db.Date

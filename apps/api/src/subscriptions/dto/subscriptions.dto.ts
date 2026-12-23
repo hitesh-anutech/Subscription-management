@@ -125,6 +125,9 @@ export class ImportInvoiceRefDto {
   @IsOptional() @IsString() @MaxLength(80) quoteId?: string;
   @IsOptional() @IsString() @MaxLength(80) quoteNumber?: string;
   @IsOptional() @IsDateString() quoteDate?: string;
+  // Zoho Proforma Invoice (Estimate) in a Fresh series: app quote → proforma → tax invoice.
+  @IsOptional() @IsString() @MaxLength(80) proformaId?: string;
+  @IsOptional() @IsString() @MaxLength(80) proformaNumber?: string;
   // Zoho estimate status snapshot (draft|sent|accepted|invoiced|…) when known.
   @IsOptional() @IsString() @MaxLength(30) quoteStatus?: string;
   // Zoho invoice status snapshot (draft|sent|paid|void|…) when known.

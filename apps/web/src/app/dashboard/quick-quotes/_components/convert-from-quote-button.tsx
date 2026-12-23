@@ -1,10 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { convertFromQuoteAction, convertExistingQuoteAction, bulkCreateSubscriptionsAction, type ConversionResult } from '../actions';
+import { convertFromQuoteAction, convertExistingQuoteAction, bulkCreateSubscriptionsAction, createProformaForQuoteAction, type ConversionResult } from '../actions';
 import { createInvoiceForQuoteAction } from '../../subscriptions/new/actions';
 import { ConversionDetailsFields } from './conversion-details-fields';
+
+/** Which Zoho document the Accepted quote is pushed into. */
+type DocType = 'proforma' | 'invoice';
 
 interface Props {
   quoteId: string;
@@ -17,25 +20,28 @@ interface Props {
 
 export function ConvertFromQuoteButton({ quoteId, mode, leadId, organizationId, hasSubscriptionItems = true }: Props) {
   const router = useRouter();
+  const formRef = useRef<HTMLFormElement>(null);
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // 'existing' = the customer already exists in Zoho (existing-customer quote,
-  // or a lead that was converted earlier) — only an invoice is created.
+  // or a lead that was converted earlier) — only a document is created.
   const label = mode === 'lead' ? '🚀 Convert to Customer' : '🧾 Create Invoice';
 
   /**
-   * Direct submit handler (NOT useFormState): the redirect must run in the same
+   * Shared push handler (NOT useFormState): the redirect must run in the same
    * async continuation as the action result. With useFormState the navigation
    * lived in a useEffect — a page re-render into post-convert mode could unmount
    * this component before the effect fired, so the invoice was created but the
    * Subscription page never opened (redirect race).
+   *
+   * docType 'proforma' → create a Zoho Estimate (Proforma Invoice), stay on the
+   * quote page (Proforma_Created). 'invoice' → the existing direct Tax Invoice path.
    */
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const fd = new FormData(e.currentTarget);
+  const handleSubmit = async (docType: DocType) => {
+    const fd = new FormData(formRef.current!);
     setPending(true);
     setError(null);
     try {
@@ -45,6 +51,18 @@ export function ConvertFromQuoteButton({ quoteId, mode, leadId, organizationId, 
 
       if (res.error || !res.success) {
         setError(res.error ?? 'Conversion failed');
+        return;
+      }
+
+      // Proforma path: create the Zoho Estimate now and stay on the quote page.
+      // Subscription is created later, after the proforma is converted to an invoice.
+      if (docType === 'proforma') {
+        setOpen(false);
+        setSuccessMsg('⏳ Proforma Invoice बन रही है…');
+        const pf = await createProformaForQuoteAction(res.quickQuoteId ?? quoteId);
+        if (pf.error) setError(pf.error);
+        else setSuccessMsg(`✅ Proforma Invoice ${pf.zohoProformaNumber ?? ''} बन गई`);
+        router.refresh();
         return;
       }
 
@@ -121,17 +139,17 @@ export function ConvertFromQuoteButton({ quoteId, mode, leadId, organizationId, 
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40"
           onClick={() => !pending && setOpen(false)}>
-          <form onSubmit={handleSubmit}
+          <form ref={formRef} onSubmit={(e) => e.preventDefault()}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md bg-white rounded-xl shadow-xl p-6 space-y-4 text-left max-h-[90vh] overflow-y-auto">
             <div>
               <h3 className="text-base font-semibold text-emerald-800">
-                {mode === 'lead' ? '🚀 Convert to Customer' : '🧾 Create Invoice'}
+                {mode === 'lead' ? '🚀 Convert to Customer' : '🧾 Push to Zoho'}
               </h3>
               <p className="text-xs text-slate-500 mt-1">
                 {mode === 'lead'
-                  ? 'Zoho में customer + tax invoice बनेगा।'
-                  : 'Customer Zoho में already है — सिर्फ tax invoice बनेगा।'}
+                  ? 'Zoho में customer बनेगा, फिर नीचे चुना हुआ document.'
+                  : 'Customer Zoho में already है — नीचे चुना हुआ document बनेगा।'}
               </p>
             </div>
             {/* Subscription decision only — domain + dates हर item के साथ Subscription list view पर review होते हैं. */}
@@ -139,15 +157,26 @@ export function ConvertFromQuoteButton({ quoteId, mode, leadId, organizationId, 
             {error && (
               <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
             )}
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button type="button" disabled={pending} onClick={() => setOpen(false)}
-                className="px-3.5 py-2 text-sm text-slate-500 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50">
-                Cancel
-              </button>
-              <button type="submit" disabled={pending}
-                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap">
-                {pending ? 'Converting…' : '🚀 Confirm & Convert'}
-              </button>
+            {/* Two push targets: Proforma Invoice (Zoho Estimate, convert later) or a Tax Invoice directly. */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center gap-2">
+                <button type="button" disabled={pending} onClick={() => handleSubmit('proforma')}
+                  title="Zoho में Proforma Invoice (Estimate) बनाएँ — बाद में Tax Invoice में convert होगी"
+                  className="flex-1 px-3.5 py-2 bg-amber-500 hover:bg-amber-600 disabled:bg-amber-300 text-white text-sm font-semibold rounded-lg transition-colors">
+                  {pending ? 'Working…' : '📄 Create Proforma Invoice'}
+                </button>
+                <button type="button" disabled={pending} onClick={() => handleSubmit('invoice')}
+                  title="सीधे Zoho Tax Invoice बनाएँ (proforma step skip)"
+                  className="flex-1 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-sm font-semibold rounded-lg transition-colors">
+                  {pending ? 'Working…' : '🧾 Create Tax Invoice'}
+                </button>
+              </div>
+              <div className="flex justify-end">
+                <button type="button" disabled={pending} onClick={() => setOpen(false)}
+                  className="px-3.5 py-2 text-sm text-slate-500 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50">
+                  Cancel
+                </button>
+              </div>
             </div>
           </form>
         </div>

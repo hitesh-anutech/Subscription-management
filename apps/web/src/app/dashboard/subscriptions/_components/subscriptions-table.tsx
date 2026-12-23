@@ -144,8 +144,14 @@ function fmt(dateStr: string) {
   return new Date(dateStr).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+// Manually-set / terminal states that are authoritative and must NOT be overridden
+// by date math (matches the backend rule in subscriptions.service.ts).
+const MANUAL_STATUSES = new Set(['Cancelled', 'Inactive', 'Pending']);
+
 function effectiveStatus(stored: string, endDate: string): string {
-  // Compute from endDate so stale DB status doesn't show wrong badge
+  // Explicit manual states win — a Cancelled sub stays Cancelled even past its end date.
+  if (MANUAL_STATUSES.has(stored)) return stored;
+  // Otherwise derive from endDate so a stale Active/Expiring DB value shows the right badge.
   const days = daysUntil(endDate);
   if (days < 0) return 'Expired';
   if (days <= 30) return 'Expiring_Soon';

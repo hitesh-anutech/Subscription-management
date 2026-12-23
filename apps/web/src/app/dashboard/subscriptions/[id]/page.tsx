@@ -42,6 +42,8 @@ interface RenewalHistory {
   quoteId: string | null;
   quoteNumber: string | null;
   quoteDate: string | null;
+  proformaId: string | null;
+  proformaNumber: string | null;
   invoiceId: string | null;
   invoiceNumber: string | null;
   invoiceDate: string | null;
@@ -152,6 +154,8 @@ export default async function SubscriptionDetailPage({ params }: { params: Promi
       quoteId: null,
       quoteNumber: sub.originQuickQuote?.quoteNumber ?? sub.lastQuoteNumber,
       quoteDate: null,
+      proformaId: null,
+      proformaNumber: null,
       invoiceId: sub.lastInvoiceId,
       invoiceNumber: sub.lastInvoiceNumber,
       invoiceDate: null,
@@ -161,6 +165,16 @@ export default async function SubscriptionDetailPage({ params }: { params: Promi
       createdAt: sub.startDate,
     });
   }
+
+  // Newest term on top. Sort by business dates (invoice/quote/service-start) — NOT
+  // createdAt, which for bulk-imported rows is all the same import timestamp and
+  // would flatten the order. The synthetic Fresh (origin) row carries the earliest
+  // service date, so it naturally sinks to the bottom.
+  const rowSortDate = (r: TimelineRow) => {
+    const ds = [r.invoiceDate, r.quoteDate, r.serviceStartDate].filter(Boolean) as string[];
+    return ds.length ? ds.sort()[ds.length - 1] : (r.createdAt ?? '');
+  };
+  timeline.sort((a, b) => rowSortDate(b).localeCompare(rowSortDate(a)));
 
   return (
     <div className="max-w-5xl space-y-5">

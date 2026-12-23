@@ -34,7 +34,11 @@ const CURRENCY_SYMBOL: Record<string, string> = {
 
 const RENEWABLE = new Set(['Active', 'Expiring_Soon', 'Expired']);
 
+// Manually-set / terminal states are authoritative — never overridden by date math.
+const MANUAL_STATUSES = new Set(['Cancelled', 'Inactive', 'Pending']);
+
 function effStatus(status: string, endDate: string): string {
+  if (MANUAL_STATUSES.has(status)) return status;
   const days = Math.ceil((new Date(endDate).getTime() - Date.now()) / 86_400_000);
   if (days < 0) return 'Expired';
   if (days <= 30) return 'Expiring_Soon';

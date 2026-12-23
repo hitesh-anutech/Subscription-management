@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { createServerApi, SESSION_COOKIE } from '@/lib/api';
 import { QuoteActionBar } from '../_components/quote-action-bar';
 import { ConvertedInvoiceActions, type PostConvert } from '../_components/converted-invoice-actions';
+import { ProformaStageActions, type ProformaInfo } from '../_components/proforma-stage-actions';
 import { getCurrentUser } from '@/lib/auth';
 import { DeleteQuoteButton } from '../_components/delete-quote-button';
 import { HistoryDialog } from '@/components/history-dialog';
@@ -64,7 +65,19 @@ const statusColors: Record<string, string> = {
   Accepted: 'bg-green-100 text-green-700',
   Rejected: 'bg-red-100 text-red-700',
   Expired: 'bg-orange-100 text-orange-700',
+  Proforma_Created: 'bg-amber-100 text-amber-700',
 };
+
+/** "Open in new tab" external-link icon (box + arrow), replaces the plain ↗ glyph. */
+function ExtLinkIcon() {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"
+      className="w-3.5 h-3.5 inline-block shrink-0" aria-hidden="true">
+      <path fillRule="evenodd" d="M4.25 5.5a.75.75 0 0 0-.75.75v8.5c0 .414.336.75.75.75h8.5a.75.75 0 0 0 .75-.75v-4a.75.75 0 0 1 1.5 0v4A2.25 2.25 0 0 1 12.75 17h-8.5A2.25 2.25 0 0 1 2 14.75v-8.5A2.25 2.25 0 0 1 4.25 4h5a.75.75 0 0 1 0 1.5h-5Z" clipRule="evenodd" />
+      <path fillRule="evenodd" d="M6.194 12.753a.75.75 0 0 0 1.06.053L16.5 4.44v2.81a.75.75 0 0 0 1.5 0v-4.5a.75.75 0 0 0-.75-.75h-4.5a.75.75 0 0 0 0 1.5h2.553l-9.056 8.194a.75.75 0 0 0-.053 1.06Z" clipRule="evenodd" />
+    </svg>
+  );
+}
 
 export default async function QuoteDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -98,6 +111,15 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
       postConvert = await api.get<PostConvert>(`/conversions/quote/${id}/post-convert`);
     } catch { /* fall back to plain view */ }
   }
+
+  // Proforma stage: estimate exists, not yet invoiced — show proforma link + convert action.
+  const isProformaStage = quote.status === 'Proforma_Created';
+  let proformaInfo: ProformaInfo | null = null;
+  if (isProformaStage) {
+    try {
+      proformaInfo = await api.get<ProformaInfo>(`/conversions/quote/${id}/proforma-info`);
+    } catch { /* fall back to plain view */ }
+  }
   const invStatusColors: Record<string, string> = {
     draft: 'bg-slate-100 text-slate-600', sent: 'bg-blue-100 text-blue-700',
     paid: 'bg-green-100 text-green-700', overdue: 'bg-red-100 text-red-700', void: 'bg-slate-100 text-slate-400',
@@ -127,15 +149,29 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
           <div className="flex items-center gap-3 mt-1 flex-wrap">
             {isConverted && postConvert ? (
               <>
+                {/* Proforma Invoice (Estimate) in the series, when the proforma path was used */}
+                {postConvert.proforma?.number && (
+                  <>
+                    {postConvert.proforma.url ? (
+                      <a href={postConvert.proforma.url} target="_blank" rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-sm font-medium text-amber-700 hover:underline" title="Proforma Invoice in Zoho">
+                        📄 Proforma {postConvert.proforma.number} <ExtLinkIcon />
+                      </a>
+                    ) : (
+                      <span className="text-sm font-medium text-amber-700">📄 Proforma {postConvert.proforma.number}</span>
+                    )}
+                    <span className="text-slate-300">→</span>
+                  </>
+                )}
                 {postConvert.zohoInvoiceUrl ? (
                   <a
                     href={postConvert.zohoInvoiceUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-sm font-semibold text-blue-700 hover:underline"
+                    className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700 hover:underline"
                     title="Zoho Books me kholo"
                   >
-                    🧾 Invoice {postConvert.invoice.number} ↗
+                    🧾 Invoice {postConvert.invoice.number} <ExtLinkIcon />
                   </a>
                 ) : (
                   <span className="text-sm font-semibold text-slate-700">🧾 Invoice {postConvert.invoice.number}</span>
@@ -144,9 +180,21 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
                   {postConvert.invoice.status}
                 </span>
               </>
+            ) : isProformaStage && proformaInfo ? (
+              <>
+                {proformaInfo.proforma.url ? (
+                  <a href={proformaInfo.proforma.url} target="_blank" rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-sm font-semibold text-amber-700 hover:underline" title="Proforma Invoice in Zoho">
+                    📄 {proformaInfo.proforma.number} <ExtLinkIcon />
+                  </a>
+                ) : (
+                  <span className="text-sm font-semibold text-amber-700">📄 {proformaInfo.proforma.number}</span>
+                )}
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700">Proforma Created</span>
+              </>
             ) : (
               <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${statusColors[quote.status] ?? 'bg-slate-100 text-slate-600'}`}>
-                {quote.status.replace('_', ' ')}
+                {quote.status.replace(/_/g, ' ')}
               </span>
             )}
             <HistoryDialog entityType="quote" entityId={quote.id} title={`Quote History: ${quote.quoteNumber}`} />
@@ -155,6 +203,8 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
         </div>
         {isConverted && postConvert ? (
           <ConvertedInvoiceActions quoteId={id} info={postConvert} />
+        ) : isProformaStage && proformaInfo ? (
+          <ProformaStageActions quoteId={id} info={proformaInfo} />
         ) : (
           <QuoteActionBar
               quoteId={id}
@@ -301,6 +351,8 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
       <div className="border-t border-slate-200 pt-4">
         {isConverted && postConvert ? (
           <ConvertedInvoiceActions quoteId={id} info={postConvert} />
+        ) : isProformaStage && proformaInfo ? (
+          <ProformaStageActions quoteId={id} info={proformaInfo} />
         ) : (
           <QuoteActionBar
             quoteId={id}

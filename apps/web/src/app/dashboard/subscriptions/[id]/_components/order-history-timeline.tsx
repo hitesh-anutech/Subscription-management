@@ -21,6 +21,8 @@ interface RenewalHistory {
   quoteId: string | null;
   quoteNumber: string | null;
   quoteDate: string | null;
+  proformaId: string | null;
+  proformaNumber: string | null;
   invoiceId: string | null;
   invoiceNumber: string | null;
   invoiceDate: string | null;
@@ -397,6 +399,31 @@ export function OrderHistoryTimeline({ timeline, org, currency, zohoItemName, do
                       <span className="font-mono text-slate-500">{h.quoteNumber}</span>
                     ) : (
                       <span className="text-slate-300">no quote</span>
+                    )}
+
+                    {/* Zoho Proforma Invoice (Estimate) step — Fresh proforma series only */}
+                    {h.proformaId && (
+                      <>
+                        <span className="text-slate-300">→</span>
+                        <span className="inline-flex items-center gap-1">
+                          <DocNumberCell
+                            number={h.proformaNumber ?? 'Proforma'}
+                            zohoHref={buildZohoUrl(org, 'estimates', h.proformaId)}
+                            tooltipNode={
+                              <LiveLineItemTooltip
+                                orgId={org.id}
+                                kind="estimate"
+                                docId={h.proformaId}
+                                fallbackStatus={h.zohoEstimateStatus ?? 'invoiced'}
+                                businessType={h.businessType}
+                              />
+                            }
+                          />
+                          <ViewPdfButton orgId={org.id} kind="estimate" docId={h.proformaId}
+                            label="📄" title="View proforma invoice PDF"
+                            className="inline-flex items-center px-1.5 py-0.5 text-[11px] rounded border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-40" />
+                        </span>
+                      </>
                     )}
 
                     <span className="text-slate-300">→</span>
