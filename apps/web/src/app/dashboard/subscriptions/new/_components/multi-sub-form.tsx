@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { createSubscriptionsBulkAction, createInvoiceForQuoteAction, sendInvoiceEmailAction, type BulkSubContext, type BulkSubRow } from '../actions';
+import { ResultPopup } from '@/components/result-popup';
 
 // Billing cycle → add duration
 export function calcEndDate(startStr: string, cycle: string): string {
@@ -81,6 +82,7 @@ export function MultiSubscriptionForm({ items, ctx }: { items: SubItem[]; ctx: B
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [popup, setPopup] = useState<{ variant: 'success' | 'error'; title: string; message: string } | null>(null);
   const [invoiceNum, setInvoiceNum] = useState<string | null>(ctx.zohoInvoiceNumber ?? null);
   const [sendState, setSendState] = useState<'idle' | 'sending' | 'sent'>('idle');
   const [sendErr, setSendErr] = useState<string | null>(null);
@@ -196,6 +198,13 @@ export function MultiSubscriptionForm({ items, ctx }: { items: SubItem[]; ctx: B
           kind: res.created > 0 ? 'ok' : 'err',
           text: `${res.created} created, ${failed} failed — नीचे errors देखें और दोबारा try करें।`,
         });
+        // Surface the failure(s) — especially duplicate conflicts — in a popup.
+        const uniqueErrors = [...new Set(res.results.filter((x) => !x.ok).map((x) => x.error ?? 'Failed'))];
+        setPopup({
+          variant: res.created > 0 ? 'success' : 'error',
+          title: res.created > 0 ? `${res.created} बनीं, ${failed} नहीं बनीं` : 'Subscription नहीं बनी',
+          message: uniqueErrors.join('\n\n'),
+        });
         router.refresh();
       }
     });
@@ -210,6 +219,15 @@ export function MultiSubscriptionForm({ items, ctx }: { items: SubItem[]; ctx: B
 
   return (
     <div className="max-w-6xl space-y-6">
+      <ResultPopup
+        open={!!popup}
+        variant={popup?.variant ?? 'error'}
+        title={popup?.title ?? ''}
+        message={popup?.message ?? ''}
+        confirmLabel="ठीक है"
+        onClose={() => setPopup(null)}
+      />
+
       {/* Header */}
       <div>
         <nav className="text-xs text-slate-400 mb-1 flex items-center gap-1.5">

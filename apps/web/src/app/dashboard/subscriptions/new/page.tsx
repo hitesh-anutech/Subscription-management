@@ -1,10 +1,11 @@
 'use client';
 
-import { useSearchParams } from 'next/navigation';
+import { useSearchParams, useRouter } from 'next/navigation';
 import { useState, useEffect, Suspense } from 'react';
 import { useFormState, useFormStatus } from 'react-dom';
 import Link from 'next/link';
 import { createSubscriptionAction } from './actions';
+import { ResultPopup } from '@/components/result-popup';
 import { ZohoCustomerSearch, ZohoItemSearch } from '../../quick-quotes/_components/zoho-search';
 import {
   MultiSubscriptionForm,
@@ -125,10 +126,17 @@ function NewSubscriptionForm() {
   ].filter(Boolean) as string[];
   const hasMissing = missingFields.length > 0;
 
+  const router = useRouter();
   const [state, action] = useFormState(
-    (_prev: { error?: string } | null, fd: FormData) => createSubscriptionAction(_prev, fd),
+    (_prev: { error?: string; success?: boolean; id?: string } | null, fd: FormData) => createSubscriptionAction(_prev, fd),
     null,
   );
+
+  // Result popup (error / success). A new action result re-opens it; dismissing hides it.
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => { setDismissed(false); }, [state]);
+  const showError   = !!state?.error   && !dismissed;
+  const showSuccess = !!state?.success && !dismissed;
 
   const totalAmount = quantity * price;
 
@@ -162,11 +170,26 @@ function NewSubscriptionForm() {
         </div>
       )}
 
-      {state?.error && (
-        <div className="px-4 py-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl">
-          {state.error}
-        </div>
-      )}
+      <ResultPopup
+        open={showError}
+        variant="error"
+        title="Subscription नहीं बनी"
+        message={state?.error ?? ''}
+        confirmLabel="ठीक है"
+        onClose={() => setDismissed(true)}
+      />
+
+      <ResultPopup
+        open={showSuccess}
+        variant="success"
+        title="Subscription बन गई"
+        message="Subscription successfully create हो गई।"
+        confirmLabel="View Subscription"
+        onClose={() => {
+          setDismissed(true);
+          if (state?.id) router.push(`/dashboard/subscriptions/${state.id}`);
+        }}
+      />
 
       {hasMissing && (
         <div className="px-4 py-3 bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-xl">

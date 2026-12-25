@@ -139,14 +139,21 @@ export class DomainsService {
   }
 
   async create(dto: CreateDomainDto, user: AuthUser) {
+    // Match case- and whitespace-insensitively so the same customer can't get a second
+    // row for the same domain just because of a stray space or differing capitalization.
+    const domainName = dto.domainName.trim();
     const existing = await this.prisma.domain.findFirst({
-      where: { domainName: dto.domainName, organizationId: dto.organizationId, zohoCustomerId: dto.zohoCustomerId },
+      where: {
+        organizationId: dto.organizationId,
+        zohoCustomerId: dto.zohoCustomerId,
+        domainName: { equals: domainName, mode: 'insensitive' },
+      },
     });
-    if (existing) throw new ConflictException(`Domain "${dto.domainName}" already exists for this customer`);
+    if (existing) throw new ConflictException(`Domain "${domainName}" already exists for this customer`);
 
     const domain = await this.prisma.domain.create({
       data: {
-        domainName:       dto.domainName,
+        domainName,
         organizationId:   dto.organizationId,
         zohoCustomerId:   dto.zohoCustomerId,
         zohoCustomerName: dto.zohoCustomerName,
@@ -171,18 +178,19 @@ export class DomainsService {
   async update(id: string, dto: UpdateDomainDto, user: AuthUser) {
     const existing = await this.findOne(id);
 
-    // If renaming, check no other domain record for the same org+customer already has that name
-    if (dto.domainName && dto.domainName !== existing.domainName) {
+    // If renaming, check no other domain record for the same org+customer already has that
+    // name (case- and whitespace-insensitive).
+    if (dto.domainName && dto.domainName.trim().toLowerCase() !== existing.domainName.trim().toLowerCase()) {
       const conflict = await this.prisma.domain.findFirst({
         where: {
-          domainName:    dto.domainName,
           organizationId: existing.organizationId,
           zohoCustomerId: existing.zohoCustomerId,
+          domainName:    { equals: dto.domainName.trim(), mode: 'insensitive' },
           NOT: { id },
         },
       });
       if (conflict) {
-        throw new ConflictException(`Domain "${dto.domainName}" already exists for this customer`);
+        throw new ConflictException(`Domain "${dto.domainName.trim()}" already exists for this customer`);
       }
     }
 

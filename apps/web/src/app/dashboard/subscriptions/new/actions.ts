@@ -1,7 +1,6 @@
 'use server';
 
 import { cookies } from 'next/headers';
-import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { extractApiError } from '@/lib/api';
 
@@ -136,9 +135,9 @@ export async function sendInvoiceEmailAction(
 }
 
 export async function createSubscriptionAction(
-  _prev: { error?: string } | null,
+  _prev: { error?: string; success?: boolean; id?: string } | null,
   formData: FormData,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; success?: boolean; id?: string }> {
   const body = {
     organizationId:    formData.get('organization_id') as string,
     domainId:          (formData.get('domain_id') as string) || undefined,
@@ -178,9 +177,10 @@ export async function createSubscriptionAction(
 
     const sub = await res.json() as { id: string };
     revalidatePath('/dashboard/subscriptions');
-    redirect(`/dashboard/subscriptions/${sub.id}`);
+    // Return success (instead of redirecting) so the form can show a success popup;
+    // the client navigates to the subscription once the popup is dismissed.
+    return { success: true, id: sub.id };
   } catch (err) {
-    if (err instanceof Error && err.message === 'NEXT_REDIRECT') throw err;
     return { error: err instanceof Error ? err.message : 'Server से connect नहीं हो पाया' };
   }
 }

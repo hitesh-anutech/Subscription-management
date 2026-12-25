@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -1565,6 +1566,43 @@ export class SubscriptionsService {
     return map[cycle] ?? cycle;
   }
 
+  /**
+   * Throw a ConflictException if a non-Cancelled subscription already exists for the same
+   * customer + domain + item. The item is matched by exact Zoho item id OR (fallback) by
+   * normalized item name, so a renamed / re-created Zoho item still counts as the same line.
+   */
+  private async assertNoDuplicateSubscription(
+    domainId: string,
+    zohoCustomerId: string,
+    zohoItemId: string,
+    zohoItemName?: string | null,
+    excludeSubscriptionId?: string,
+  ): Promise<void> {
+    const normName = (s?: string | null) => (s ?? '').trim().toLowerCase();
+    const siblings = await this.prisma.subscription.findMany({
+      where: {
+        domainId,
+        zohoCustomerId,
+        lifecycleStatus: { not: 'Cancelled' },
+        ...(excludeSubscriptionId && { id: { not: excludeSubscriptionId } }),
+      },
+      select: {
+        subscriptionNumber: true, zohoItemId: true, zohoItemName: true,
+        lifecycleStatus: true, domain: { select: { domainName: true } },
+      },
+    });
+    const needle = normName(zohoItemName);
+    const dup = siblings.find(
+      (s) => s.zohoItemId === zohoItemId || (!!needle && normName(s.zohoItemName) === needle),
+    );
+    if (dup) {
+      throw new ConflictException(
+        `This item already has an active subscription (${dup.subscriptionNumber}, ${dup.lifecycleStatus}) ` +
+        `on ${dup.domain.domainName} for this customer. Renew or edit it instead of creating a duplicate.`,
+      );
+    }
+  }
+
   // ------------------------------------------------------------------
   // Create (from UI manually)
   // ------------------------------------------------------------------
@@ -1572,13 +1610,20 @@ export class SubscriptionsService {
     let domainId = dto.domainId;
 
     if (!domainId && dto.domainName) {
+      // Match case- and whitespace-insensitively so "ecleanegreen.in" never gets a
+      // second domain row because of a stray space or capital letter.
+      const domainName = dto.domainName.trim();
       let domain = await this.prisma.domain.findFirst({
-        where: { domainName: dto.domainName, organizationId: dto.organizationId, zohoCustomerId: dto.zohoCustomerId },
+        where: {
+          organizationId: dto.organizationId,
+          zohoCustomerId: dto.zohoCustomerId,
+          domainName: { equals: domainName, mode: 'insensitive' },
+        },
       });
       if (!domain) {
         domain = await this.prisma.domain.create({
           data: {
-            domainName: dto.domainName,
+            domainName,
             organizationId: dto.organizationId,
             zohoCustomerId: dto.zohoCustomerId,
             zohoCustomerName: dto.zohoCustomerName,
@@ -1591,6 +1636,11 @@ export class SubscriptionsService {
     if (!domainId) {
       throw new BadRequestException('Either domainId or domainName must be provided');
     }
+
+    // Guard against duplicates: a given customer + domain + item should have at most one
+    // live subscription — renew/update the existing one instead of adding a second row.
+    // Cancelled subscriptions don't count (a fresh one may legitimately follow a cancel).
+    await this.assertNoDuplicateSubscription(domainId, dto.zohoCustomerId, dto.zohoItemId, dto.zohoItemName);
 
     // Origin quote for the Fresh order-history entry: the internal QQ number, plus
     // the Zoho Proforma (estimate) when the quote went through the proforma path
@@ -2032,10 +2082,16 @@ export class SubscriptionsService {
     item: ImportSubscriptionDto,
     opts: { lifecycleStatusOnCreate?: SubscriptionLifecycleStatus; originQuickQuoteId?: string } = {},
   ): Promise<'created' | 'enriched' | 'skipped'> {
-    // 1. Resolve / create domain (trim: Zoho cf values may carry a stray trailing space)
+    // 1. Resolve / create domain. Match case- AND whitespace-insensitively (Zoho cf values
+    //    may carry a stray trailing space or differing case) so the customer never ends up
+    //    with two rows for the same domain.
     const domainName = item.domainName.trim();
     let domain = await this.prisma.domain.findFirst({
-      where: { domainName, organizationId: item.organizationId, zohoCustomerId: item.zohoCustomerId },
+      where: {
+        organizationId: item.organizationId,
+        zohoCustomerId: item.zohoCustomerId,
+        domainName: { equals: domainName, mode: 'insensitive' },
+      },
     });
     if (!domain) {
       domain = await this.prisma.domain.create({
@@ -2048,15 +2104,21 @@ export class SubscriptionsService {
       });
     }
 
-    // 2. Natural-key lookup: org + customer + item + domain
-    const existing = await this.prisma.subscription.findFirst({
+    // 2. Natural-key lookup: customer + domain + item. Match the item by exact Zoho id OR
+    //    normalized name, so a renamed / re-created Zoho item (new id, same name) enriches
+    //    the existing subscription instead of creating a duplicate.
+    const normName = (s?: string | null) => (s ?? '').trim().toLowerCase();
+    const domainSubs = await this.prisma.subscription.findMany({
       where: {
         organizationId: item.organizationId,
         zohoCustomerId: item.zohoCustomerId,
-        zohoItemId:     item.zohoItemId,
         domainId:       domain.id,
       },
     });
+    const needle = normName(item.zohoItemName);
+    const existing = domainSubs.find(
+      (s) => s.zohoItemId === item.zohoItemId || (!!needle && normName(s.zohoItemName) === needle),
+    );
 
     // 3a. ENRICH an existing subscription (no duplicate)
     if (existing) {
