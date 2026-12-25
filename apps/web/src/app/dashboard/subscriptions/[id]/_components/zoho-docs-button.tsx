@@ -204,6 +204,83 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
     }
   }
 
+  // Full "Sync Data": push the Zoho line's dates + quantity + price onto the
+  // subscription AND (when `addHistory`) record it in the order history in one
+  // click — used for non-pro-rata invoices that carry newer dates.
+  async function handleSyncData(doc: RZDoc, line: RZDLine, addHistory: boolean) {
+    const key = `sync-${doc.id}`;
+    setActionStates(prev => ({ ...prev, [key]: 'loading' }));
+    try {
+      const res = await fetch(`${API_BASE}/subscriptions/${subscriptionId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          startDate: line.startDate,
+          endDate:   line.endDate,
+          quantity:  line.qty,
+          subscriptionPrice: line.rate,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      if (addHistory) {
+        const histRes = await fetch(`${API_BASE}/subscriptions/${subscriptionId}/add-history`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            history: [{
+              invoiceId:     doc.invoiceId     || undefined,
+              invoiceNumber: doc.invoiceNumber || undefined,
+              invoiceDate:   doc.invoiceDate   || undefined,
+              invoiceStatus: doc.invoiceStatus || undefined,
+              quoteId:       doc.quoteId       || undefined,
+              quoteNumber:   doc.quoteNumber   || undefined,
+              quoteDate:     doc.quoteDate     || undefined,
+              quoteStatus:   doc.quoteStatus   || undefined,
+              startDate:     line.startDate    || undefined,
+              endDate:       line.endDate      || undefined,
+              quantity:      line.qty,
+              price:         line.rate,
+              businessType:  doc.businessType  || undefined,
+            }],
+          }),
+        });
+        if (!histRes.ok) throw new Error(`HTTP ${histRes.status}`);
+      }
+
+      setResult(prev => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          subscription: {
+            ...prev.subscription,
+            startDate: line.startDate ?? prev.subscription.startDate,
+            endDate:   line.endDate   ?? prev.subscription.endDate,
+            quantity:  String(line.qty),
+            subscriptionPrice: String(line.rate),
+            renewalHistory: addHistory
+              ? [...prev.subscription.renewalHistory, {
+                  id: `tmp-${doc.id}`,
+                  invoiceNumber: doc.invoiceNumber,
+                  quoteNumber:   doc.quoteNumber,
+                  businessType:  doc.businessType ?? 'Renewal',
+                  renewalStatus: doc.invoiceId ? 'Paid' : 'Quoted',
+                  serviceStartDate: line.startDate,
+                  serviceEndDate:   line.endDate,
+                }]
+              : prev.subscription.renewalHistory,
+          },
+        };
+      });
+      setActionStates(prev => ({ ...prev, [key]: 'done' }));
+      router.refresh();
+    } catch {
+      setActionStates(prev => ({ ...prev, [key]: 'error' }));
+    }
+  }
+
   const sym = CURRENCY_SYMBOL[currency] ?? currency;
 
   return (
@@ -400,40 +477,67 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
 
                           {/* Actions */}
                           <div className="mt-2 flex items-center gap-2 flex-wrap">
-                            {datesAhead && (
-                              <button
-                                onClick={() => void handleSyncDates(doc, line)}
-                                disabled={syncSt === 'loading' || syncSt === 'done'}
-                                className={`text-xs font-medium px-3 py-1 rounded-lg border transition-colors flex items-center gap-1.5 ${
-                                  syncSt === 'done'  ? 'bg-green-50 border-green-200 text-green-700' :
-                                  syncSt === 'error' ? 'bg-red-50 border-red-200 text-red-600' :
-                                  'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100 disabled:opacity-40'
-                                }`}
-                              >
-                                {syncSt === 'loading' && <span className="inline-block w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />}
-                                {syncSt === 'done' ? '✓ Dates Synced' : syncSt === 'error' ? '✕ Error — retry' : '↑ Sync Dates to Subscription'}
-                              </button>
-                            )}
-                            {!inHistory && (
-                              <button
-                                onClick={() => void handleAddHistory(doc, line)}
-                                disabled={histSt === 'loading' || histSt === 'done'}
-                                className={`text-xs font-medium px-3 py-1 rounded-lg border transition-colors flex items-center gap-1.5 ${
-                                  histSt === 'done'  ? 'bg-green-50 border-green-200 text-green-700' :
-                                  histSt === 'error' ? 'bg-red-50 border-red-200 text-red-600' :
-                                  proRata
-                                    ? 'bg-orange-50 border-orange-200 text-orange-700 hover:bg-orange-100 disabled:opacity-40'
-                                    : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100 disabled:opacity-40'
-                                }`}
-                              >
-                                {histSt === 'loading' && <span className="inline-block w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />}
-                                {histSt === 'done' ? '✓ Added to History' : histSt === 'error' ? '✕ Error — retry' : proRata ? '+ Add Pro-rata' : '+ Add to Order History'}
-                              </button>
-                            )}
-                            {inHistory && (
-                              <span className="text-xs text-slate-400 italic flex items-center gap-1">
-                                <span className="text-green-500">✓</span> Already in order history
-                              </span>
+                            {datesAhead && !proRata ? (
+                              /* Non-pro-rata invoice with newer dates: one button syncs
+                                 dates + qty + price AND adds to history if missing. */
+                              <>
+                                <button
+                                  onClick={() => void handleSyncData(doc, line, !inHistory)}
+                                  disabled={syncSt === 'loading' || syncSt === 'done'}
+                                  title={`Sync dates, quantity & price to the subscription${inHistory ? '' : ' + add to order history'}`}
+                                  className={`text-xs font-medium px-3 py-1 rounded-lg border transition-colors flex items-center gap-1.5 ${
+                                    syncSt === 'done'  ? 'bg-green-50 border-green-200 text-green-700' :
+                                    syncSt === 'error' ? 'bg-red-50 border-red-200 text-red-600' :
+                                    'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100 disabled:opacity-40'
+                                  }`}
+                                >
+                                  {syncSt === 'loading' && <span className="inline-block w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />}
+                                  {syncSt === 'done' ? '✓ Data Synced' : syncSt === 'error' ? '✕ Error — retry' : '↑ Sync Data to Subscription'}
+                                </button>
+                                {inHistory && (
+                                  <span className="text-xs text-slate-400 italic flex items-center gap-1">
+                                    <span className="text-green-500">✓</span> Already in order history
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {datesAhead && (
+                                  <button
+                                    onClick={() => void handleSyncDates(doc, line)}
+                                    disabled={syncSt === 'loading' || syncSt === 'done'}
+                                    className={`text-xs font-medium px-3 py-1 rounded-lg border transition-colors flex items-center gap-1.5 ${
+                                      syncSt === 'done'  ? 'bg-green-50 border-green-200 text-green-700' :
+                                      syncSt === 'error' ? 'bg-red-50 border-red-200 text-red-600' :
+                                      'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100 disabled:opacity-40'
+                                    }`}
+                                  >
+                                    {syncSt === 'loading' && <span className="inline-block w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />}
+                                    {syncSt === 'done' ? '✓ Dates Synced' : syncSt === 'error' ? '✕ Error — retry' : '↑ Sync Dates to Subscription'}
+                                  </button>
+                                )}
+                                {!inHistory && (
+                                  <button
+                                    onClick={() => void handleAddHistory(doc, line)}
+                                    disabled={histSt === 'loading' || histSt === 'done'}
+                                    className={`text-xs font-medium px-3 py-1 rounded-lg border transition-colors flex items-center gap-1.5 ${
+                                      histSt === 'done'  ? 'bg-green-50 border-green-200 text-green-700' :
+                                      histSt === 'error' ? 'bg-red-50 border-red-200 text-red-600' :
+                                      proRata
+                                        ? 'bg-orange-50 border-orange-200 text-orange-700 hover:bg-orange-100 disabled:opacity-40'
+                                        : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100 disabled:opacity-40'
+                                    }`}
+                                  >
+                                    {histSt === 'loading' && <span className="inline-block w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />}
+                                    {histSt === 'done' ? '✓ Added to History' : histSt === 'error' ? '✕ Error — retry' : proRata ? '+ Add Pro-rata' : '+ Add to Order History'}
+                                  </button>
+                                )}
+                                {inHistory && (
+                                  <span className="text-xs text-slate-400 italic flex items-center gap-1">
+                                    <span className="text-green-500">✓</span> Already in order history
+                                  </span>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
