@@ -500,7 +500,7 @@ export class GoogleWorkspaceService {
       const rows = await this.prisma.subscription.findMany({
         where: {
           zohoItemName: { contains: 'Google Workspace', mode: 'insensitive' },
-          lifecycleStatus: { notIn: ['Cancelled', 'Inactive'] },
+          lifecycleStatus: { notIn: ['Cancelled', 'Suspended'] },
         },
         select: { domainId: true },
         distinct: ['domainId'],

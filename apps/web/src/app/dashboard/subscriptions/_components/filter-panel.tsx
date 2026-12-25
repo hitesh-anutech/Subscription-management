@@ -196,8 +196,8 @@ export function FilterPanel({ categories, orgs = [] }: Props) {
                       <option value="Expiring_Soon">Expiring Soon</option>
                       <option value="Expired">Expired</option>
                       <option value="Pending">Pending</option>
+                      <option value="Suspended">Suspended</option>
                       <option value="Cancelled">Cancelled</option>
-                      <option value="Inactive">Inactive</option>
                     </select>
                     <ChevronIcon />
                   </div>

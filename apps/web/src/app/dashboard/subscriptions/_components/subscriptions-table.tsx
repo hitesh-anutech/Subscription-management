@@ -133,7 +133,7 @@ const STATUS_STYLES: Record<string, string> = {
   Expired:        'bg-red-100 text-red-700',
   Pending:        'bg-slate-100 text-slate-600',
   Cancelled:      'bg-slate-100 text-slate-500 line-through',
-  Inactive:       'bg-slate-100 text-slate-400',
+  Suspended:      'bg-orange-50 text-orange-700 border border-orange-200',
 };
 
 function daysUntil(dateStr: string): number {
@@ -146,7 +146,7 @@ function fmt(dateStr: string) {
 
 // Manually-set / terminal states that are authoritative and must NOT be overridden
 // by date math (matches the backend rule in subscriptions.service.ts).
-const MANUAL_STATUSES = new Set(['Cancelled', 'Inactive', 'Pending']);
+const MANUAL_STATUSES = new Set(['Cancelled', 'Suspended', 'Pending']);
 
 function effectiveStatus(stored: string, endDate: string): string {
   // Explicit manual states win — a Cancelled sub stays Cancelled even past its end date.

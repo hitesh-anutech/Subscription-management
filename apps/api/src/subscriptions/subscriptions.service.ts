@@ -1007,7 +1007,7 @@ export class SubscriptionsService {
     // Valid statuses from prisma enum
     const validStatuses = [
       'Pending', 'Active', 'Expiring_Soon', 'Expired',
-      'Inactive', 'Cancelled'
+      'Suspended', 'Cancelled'
     ];
 
     const parseDateString = (dateStr: string): Date | null => {
@@ -1068,12 +1068,12 @@ export class SubscriptionsService {
 
         if (row['Status']) {
           let st = row['Status'].trim();
-          if (/^suspend(ed)?$/i.test(st)) st = 'Inactive';
+          if (/^suspend(ed)?$/i.test(st)) st = 'Suspended';
           if (/^cancel(led)?$/i.test(st)) st = 'Cancelled';
           if (/^expire(d)?$/i.test(st)) st = 'Expired';
           if (/^active$/i.test(st)) st = 'Active';
           if (/^pending$/i.test(st)) st = 'Pending';
-          if (/^inactive$/i.test(st)) st = 'Inactive';
+          if (/^inactive$/i.test(st)) st = 'Suspended';
           if (/^expiring\s*soon$/i.test(st)) st = 'Expiring_Soon';
 
           if (validStatuses.includes(st)) {
@@ -1444,7 +1444,7 @@ export class SubscriptionsService {
   /**
    * Build Prisma `where` conditions for lifecycle status filtering.
    * Active / Expiring_Soon / Expired are computed from endDate so stale DB values are bypassed.
-   * Cancelled, Inactive, Pending are manually set and use the stored field.
+   * Cancelled, Suspended, Pending are manually set and use the stored field.
    */
   private buildLifecycleWhere(status?: string, expiringDays?: number, expiringOn?: string): Record<string, unknown> {
     // Use UTC midnight so date comparisons align with how Zoho date-strings are stored
@@ -1459,20 +1459,20 @@ export class SubscriptionsService {
     if (status) {
       if (status === 'Expired') {
         result.endDate = { lt: today };
-        result.lifecycleStatus = { notIn: ['Cancelled', 'Inactive'] };
+        result.lifecycleStatus = { notIn: ['Cancelled', 'Suspended'] };
       } else if (status === 'Expiring_Soon') {
         result.endDate = { gte: today, lte: soonCutoff };
-        result.lifecycleStatus = { notIn: ['Cancelled', 'Inactive'] };
+        result.lifecycleStatus = { notIn: ['Cancelled', 'Suspended'] };
       } else if (status === 'Active') {
         result.endDate = { gt: soonCutoff };
-        result.lifecycleStatus = { notIn: ['Cancelled', 'Inactive'] };
+        result.lifecycleStatus = { notIn: ['Cancelled', 'Suspended'] };
       } else {
-        // Cancelled, Pending, Inactive — use stored field directly
+        // Cancelled, Pending, Suspended — use stored field directly
         result.lifecycleStatus = status;
       }
     } else {
-      // No explicit filter — hide Inactive by default
-      result.lifecycleStatus = { not: 'Inactive' };
+      // No explicit filter — hide Cancelled by default (Suspended stays visible)
+      result.lifecycleStatus = { not: 'Cancelled' };
     }
 
     if (expiringDays) {
@@ -1480,7 +1480,7 @@ export class SubscriptionsService {
       cutoff.setUTCDate(cutoff.getUTCDate() + expiringDays);
       result.endDate = { gte: today, lte: cutoff };
       if (!status || dateStatuses.has(status)) {
-        result.lifecycleStatus = { notIn: ['Cancelled', 'Inactive'] };
+        result.lifecycleStatus = { notIn: ['Cancelled', 'Suspended'] };
       }
     }
 
@@ -1492,7 +1492,7 @@ export class SubscriptionsService {
       nextDay.setUTCDate(nextDay.getUTCDate() + 1);
       result.endDate = { gte: onDate, lt: nextDay };
       if (!status || dateStatuses.has(status)) {
-        result.lifecycleStatus = { notIn: ['Cancelled', 'Inactive'] };
+        result.lifecycleStatus = { notIn: ['Cancelled', 'Suspended'] };
       }
     }
 

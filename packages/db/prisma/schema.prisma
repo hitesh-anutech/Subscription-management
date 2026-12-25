@@ -115,7 +115,7 @@ enum SubscriptionLifecycleStatus {
   Active
   Expiring_Soon @map("Expiring Soon")
   Expired
-  Inactive
+  Suspended
   Cancelled
 }
 

@@ -205,7 +205,7 @@ const STATUS_STYLES: Record<string, string> = {
   Expiring_Soon: 'bg-amber-100 text-amber-700',
   Expired: 'bg-red-100 text-red-700',
   Pending: 'bg-slate-100 text-slate-500',
-  Inactive: 'bg-slate-100 text-slate-500',
+  Suspended: 'bg-orange-50 text-orange-700 border border-orange-200',
   Cancelled: 'bg-red-50 text-red-400',
 };
 

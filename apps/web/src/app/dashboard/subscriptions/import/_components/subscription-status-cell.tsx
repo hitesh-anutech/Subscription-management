@@ -62,7 +62,7 @@ const LIFECYCLE_COLOR: Record<string, string> = {
   Expired:       'bg-red-100 text-red-700',
   Pending:       'bg-slate-100 text-slate-600',
   Cancelled:     'bg-slate-100 text-slate-400',
-  Inactive:      'bg-slate-100 text-slate-400',
+  Suspended:     'bg-orange-50 text-orange-700 border border-orange-200',
 };
 
 function differs(a: string | number, b: string | number) {

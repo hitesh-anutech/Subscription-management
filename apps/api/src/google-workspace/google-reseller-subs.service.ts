@@ -579,7 +579,7 @@ export class GoogleResellerSubsService {
       where: {
         domainId: { in: domainIds },
         zohoItemName: { contains: searchTerm, mode: 'insensitive' },
-        lifecycleStatus: { notIn: ['Cancelled', 'Inactive'] },
+        lifecycleStatus: { notIn: ['Cancelled', 'Suspended'] },
       },
       select: { id: true, quantity: true, zohoItemName: true, domainId: true },
       orderBy: { createdAt: 'desc' },
@@ -607,7 +607,7 @@ export class GoogleResellerSubsService {
       where: {
         domainId: { in: domainIds },
         zohoItemName: { contains: 'Google Workspace', mode: 'insensitive' },
-        lifecycleStatus: { notIn: ['Cancelled', 'Inactive'] },
+        lifecycleStatus: { notIn: ['Cancelled', 'Suspended'] },
       },
       select: { id: true, quantity: true, zohoItemName: true, domainId: true },
       orderBy: { createdAt: 'desc' },

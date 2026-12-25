@@ -24,7 +24,7 @@ const STATUS_STYLES: Record<string, string> = {
   Expiring_Soon: 'bg-amber-100 text-amber-700',
   Expired:       'bg-red-100 text-red-700',
   Pending:       'bg-slate-100 text-slate-500',
-  Inactive:      'bg-slate-100 text-slate-400',
+  Suspended:     'bg-orange-50 text-orange-700 border border-orange-200',
   Cancelled:     'bg-slate-100 text-slate-400',
 };
 
@@ -35,7 +35,7 @@ const CURRENCY_SYMBOL: Record<string, string> = {
 const RENEWABLE = new Set(['Active', 'Expiring_Soon', 'Expired']);
 
 // Manually-set / terminal states are authoritative — never overridden by date math.
-const MANUAL_STATUSES = new Set(['Cancelled', 'Inactive', 'Pending']);
+const MANUAL_STATUSES = new Set(['Cancelled', 'Suspended', 'Pending']);
 
 function effStatus(status: string, endDate: string): string {
   if (MANUAL_STATUSES.has(status)) return status;

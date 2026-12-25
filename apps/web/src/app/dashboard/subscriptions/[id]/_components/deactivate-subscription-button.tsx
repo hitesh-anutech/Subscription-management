@@ -15,8 +15,8 @@ export function DeactivateSubscriptionButton({
   const [loading, setLoading] = useState(false);
 
   const isActive = currentStatus === 'Active' || currentStatus === 'Expiring_Soon';
-  const newStatus = isActive ? 'Inactive' : 'Active';
-  const label = isActive ? 'Deactivate' : 'Activate';
+  const newStatus = isActive ? 'Suspended' : 'Active';
+  const label = isActive ? 'Suspend' : 'Activate';
 
   const handleClick = async () => {
     if (!confirm(`Are you sure you want to ${label.toLowerCase()} this subscription?`)) return;

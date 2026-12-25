@@ -8,7 +8,7 @@ const STATUSES = [
   { value: 'Expiring_Soon', label: 'Expiring Soon',  cls: 'bg-amber-50 border-amber-200 text-amber-700' },
   { value: 'Expired',       label: 'Expired',        cls: 'bg-red-50 border-red-200 text-red-700' },
   { value: 'Pending',       label: 'Pending',        cls: 'bg-slate-50 border-slate-200 text-slate-600' },
-  { value: 'Inactive',      label: 'Inactive',       cls: 'bg-slate-100 border-slate-300 text-slate-500' },
+  { value: 'Suspended',     label: 'Suspended',      cls: 'bg-orange-50 border-orange-200 text-orange-700' },
   { value: 'Cancelled',     label: 'Cancelled',      cls: 'bg-red-100 border-red-300 text-red-800' },
 ] as const;
 
