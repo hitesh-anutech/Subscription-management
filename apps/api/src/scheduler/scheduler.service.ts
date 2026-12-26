@@ -163,6 +163,18 @@ export class SchedulerService {
           this.logger.error(`[Cron] Sync failed for quote ${quote.quoteNumber}: ${String(err)}`);
         }
       }
+
+      // The loop above only covers QuickQuote-originated invoices. Renewals
+      // created via Direct-Renew / combined-renewal estimates live purely in
+      // renewal_history (no QuickQuote), so reconcile those directly against
+      // Zoho too — this advances subscriptions whose invoice is already paid.
+      try {
+        const rec = await this.subscriptions.reconcileAllPendingRenewals();
+        this.logger.log(`[Cron] reconcileAllPendingRenewals: ${rec.synced}/${rec.checked} estimates synced`);
+      } catch (err) {
+        this.logger.error('[Cron] reconcileAllPendingRenewals failed', err instanceof Error ? err.stack : err);
+      }
+
       this.logger.log('[Cron] syncPendingInvoicesStatus complete');
     } catch (err) {
       this.logger.error('[Cron] syncPendingInvoicesStatus failed', err instanceof Error ? err.stack : err);

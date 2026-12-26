@@ -106,6 +106,14 @@ export default async function SubscriptionDetailPage({ params }: { params: Promi
   const cookieStore = await cookies();
   const api = createServerApi(cookieStore.get(SESSION_COOKIE)?.value ?? '');
 
+  // Self-heal: pull Zoho payment status for any open (Quoted/Invoiced) renewals
+  // before rendering, so a paid invoice reflects here — and advances the
+  // subscription's dates/status — without the user clicking the manual refresh.
+  // A Zoho hiccup must not block the page, so failures are swallowed.
+  try {
+    await api.post(`/subscriptions/${id}/reconcile-pending`, {});
+  } catch { /* best-effort; the 2-hourly cron is the backstop */ }
+
   let sub: Subscription;
   try {
     sub = await api.get<Subscription>(`/subscriptions/${id}`);

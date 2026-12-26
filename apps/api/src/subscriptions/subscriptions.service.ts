@@ -3518,6 +3518,61 @@ export class SubscriptionsService {
   }
 
   // ------------------------------------------------------------------
+  // Auto-reconcile pending renewals (pull-based payment sync)
+  // ------------------------------------------------------------------
+  // A quoted/invoiced renewal only advances its subscription (dates, status,
+  // quantity) when refreshProformaStatus() runs and sees the Zoho invoice turn
+  // 'paid'. Zoho has no payment webhook, so these helpers pull that status — on
+  // detail-page load (per subscription) and periodically from the scheduler
+  // (all orgs). They cover renewals that aren't backed by a QuickQuote (e.g.
+  // Direct-Renew / combined-renewal estimates), which the QuickQuote-driven
+  // syncPendingInvoicesStatus cron never reaches.
+
+  /** Replay refreshProformaStatus once per distinct Zoho estimate for every
+   *  still-open renewal row matching `where`. Errors are logged, not thrown. */
+  private async reconcilePendingRenewalRows(
+    where: Prisma.RenewalHistoryWhereInput,
+  ): Promise<{ checked: number; synced: number }> {
+    const rows = await this.prisma.renewalHistory.findMany({
+      where: {
+        quoteId: { not: null },
+        renewalStatus: { in: ['Quoted', 'Invoiced'] },
+        ...where,
+      },
+      select: { id: true, quoteId: true },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    // refreshProformaStatus updates ALL rows sharing a quoteId in one pass,
+    // so collapse to one representative historyId per estimate.
+    const byQuote = new Map<string, string>();
+    for (const r of rows) {
+      if (r.quoteId && !byQuote.has(r.quoteId)) byQuote.set(r.quoteId, r.id);
+    }
+
+    let synced = 0;
+    for (const historyId of byQuote.values()) {
+      try {
+        await this.refreshProformaStatus(historyId);
+        synced++;
+      } catch (err) {
+        this.logger.warn(`Reconcile failed for renewal ${historyId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return { checked: byQuote.size, synced };
+  }
+
+  /** Self-heal one subscription's open renewals — called on detail-page load. */
+  async reconcileSubscriptionPending(subscriptionId: string) {
+    return this.reconcilePendingRenewalRows({ subscriptionId });
+  }
+
+  /** Reconcile every open renewal across all orgs — called by the scheduler. */
+  async reconcileAllPendingRenewals() {
+    return this.reconcilePendingRenewalRows({});
+  }
+
+  // ------------------------------------------------------------------
   // Tax Invoice — resend via Zoho (once an estimate is converted)
   // ------------------------------------------------------------------
 

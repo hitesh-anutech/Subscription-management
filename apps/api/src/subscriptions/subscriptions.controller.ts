@@ -379,6 +379,13 @@ export class SubscriptionsController {
     return this.service.syncExpiryStatuses();
   }
 
+  /** POST /api/subscriptions/:id/reconcile-pending — pull Zoho status for this sub's open renewals so a paid invoice reflects here (and advances the sub) without a manual refresh */
+  @Post(':id/reconcile-pending')
+  @HttpCode(HttpStatus.OK)
+  reconcilePending(@Param('id') id: string) {
+    return this.service.reconcileSubscriptionPending(id);
+  }
+
   /** POST /api/subscriptions/:id/sync-invoice-from-estimate — backfill lastInvoiceNumber when quote was invoiced in Zoho but webhook was missed */
   @Post(':id/sync-invoice-from-estimate')
   @HttpCode(HttpStatus.OK)
