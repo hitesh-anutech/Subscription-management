@@ -216,6 +216,20 @@ const fmt = (d: string | null) =>
   d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 const daysDiff = (endDate: string) => Math.ceil((new Date(endDate).getTime() - Date.now()) / 86400000);
 
+// Statuses that are set manually and must never be overridden by the end date.
+const MANUAL_STATUSES = ['Cancelled', 'Suspended', 'Pending'];
+
+// The status to actually show/use. Active / Expiring_Soon / Expired are derived live from
+// endDate (mirrors the server's buildLifecycleWhere) so a stale stored value — e.g. when the
+// daily expiry-sync cron hasn't run yet — never shows a wrong badge. Manual statuses win.
+const effectiveStatus = (s: Sub): string => {
+  if (MANUAL_STATUSES.includes(s.lifecycleStatus)) return s.lifecycleStatus;
+  const days = daysDiff(s.endDate);
+  if (days < 0) return 'Expired';
+  if (days <= 30) return 'Expiring_Soon';
+  return 'Active';
+};
+
 export default function CustomerSubscriptions({
   orgId,
   customerId,
@@ -238,7 +252,7 @@ export default function CustomerSubscriptions({
   const tld = DC_TLD[dataCenter] ?? 'com';
   const zohoBase = zohoOrgId ? `https://books.zoho.${tld}/app/${zohoOrgId}#` : '';
   const router = useRouter();
-  const renewable = subscriptions.filter((s) => RENEWABLE.includes(s.lifecycleStatus));
+  const renewable = subscriptions.filter((s) => RENEWABLE.includes(effectiveStatus(s)));
   // Checkboxes are always visible but start EMPTY — user picks which
   // subscriptions go into the combined quote (header checkbox = select all visible).
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -273,13 +287,13 @@ export default function CustomerSubscriptions({
   }, [gSyncJobId]);
 
   const domainOptions = [...new Set(subscriptions.map((s) => s.domain?.domainName).filter(Boolean))] as string[];
-  const statusOptions = [...new Set(subscriptions.map((s) => s.lifecycleStatus))];
+  const statusOptions = [...new Set(subscriptions.map((s) => effectiveStatus(s)))];
 
   const visible = subscriptions.filter((s) => {
     if (statusFilter === 'expiring_30d') {
       const days = daysDiff(s.endDate);
       if (days < 0 || days > 30) return false;
-    } else if (statusFilter !== 'all' && s.lifecycleStatus !== statusFilter) return false;
+    } else if (statusFilter !== 'all' && effectiveStatus(s) !== statusFilter) return false;
     if (domainFilter !== 'all' && s.domain?.domainName !== domainFilter) return false;
     const q = query.trim().toLowerCase();
     if (!q) return true;
@@ -334,7 +348,7 @@ export default function CustomerSubscriptions({
         : [...new Set([...prev, ...visIds])];
     });
   // Renewable subset (for renew-action buttons)
-  const visibleRenewable = visible.filter((s) => RENEWABLE.includes(s.lifecycleStatus));
+  const visibleRenewable = visible.filter((s) => RENEWABLE.includes(effectiveStatus(s)));
 
   const handleDirectRenew = async () => {
     if (!selectedIds.length) return;
@@ -723,7 +737,8 @@ export default function CustomerSubscriptions({
               {visible.map((s) => {
                 const days = daysDiff(s.endDate);
                 const isExpiring = days >= 0 && days <= 30;
-                const canRenew = RENEWABLE.includes(s.lifecycleStatus);
+                const status = effectiveStatus(s);
+                const canRenew = RENEWABLE.includes(status);
                 return (
                   <tr key={s.id} className="hover:bg-slate-50 transition-colors">
                     <td className="px-4 py-3">
@@ -744,8 +759,8 @@ export default function CustomerSubscriptions({
                         {s.subscriptionNumber}
                       </Link>
                       <div className="mt-1">
-                        <span className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-medium ${STATUS_STYLES[s.lifecycleStatus] ?? 'bg-slate-100 text-slate-500'}`}>
-                          {s.lifecycleStatus.replace('_', ' ')}
+                        <span className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-medium ${STATUS_STYLES[status] ?? 'bg-slate-100 text-slate-500'}`}>
+                          {status.replace('_', ' ')}
                         </span>
                       </div>
                     </td>
