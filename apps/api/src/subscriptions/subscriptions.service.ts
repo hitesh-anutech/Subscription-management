@@ -5,6 +5,9 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { matchItemLine } from './item-line';
+import { applyProRataOnce } from './pro-rata';
+import { pickLastDocs } from './last-docs';
 import { BillingCycle, BusinessType, Prisma, RenewalStatus, SubscriptionLifecycleStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ZohoService } from '../zoho/zoho.service';
@@ -149,7 +152,48 @@ export class SubscriptionsService {
       this.prisma.subscription.count({ where }),
     ]);
 
-    return { subscriptions, total, page, limit };
+    return { subscriptions: await this.withDisplayDocs(subscriptions), total, page, limit };
+  }
+
+  /** Overrides lastQuote* / lastInvoice* on list rows — see pickLastDocs for the rules. */
+  private async withDisplayDocs<T extends {
+    id: string; organizationId: string; zohoCustomerId: string | null; zohoItemName: string | null;
+    domainId: string; domain: { domainName: string };
+  }>(subs: T[]) {
+    const customerIds = [...new Set(subs.map(s => s.zohoCustomerId).filter(Boolean) as string[])];
+    if (customerIds.length === 0) return subs;
+
+    const [docs, history, siblings] = await Promise.all([
+      this.prisma.zohoCustomerDoc.findMany({
+        where: { zohoCustomerId: { in: customerIds } },
+        include: { lines: { select: { name: true, domain: true } } },
+      }),
+      this.prisma.renewalHistory.findMany({
+        where: { subscriptionId: { in: subs.map(s => s.id) } },
+        select: {
+          subscriptionId: true, businessType: true,
+          quoteId: true, quoteNumber: true, quoteDate: true,
+          invoiceId: true, invoiceNumber: true, invoiceDate: true,
+        },
+      }),
+      this.prisma.subscription.groupBy({
+        by: ['zohoCustomerId', 'domainId'],
+        where: { zohoCustomerId: { in: customerIds } },
+        _count: { _all: true },
+      }),
+    ]);
+
+    return subs.map(sub => {
+      const shared = siblings.some(g =>
+        g.zohoCustomerId === sub.zohoCustomerId && g.domainId === sub.domainId && g._count._all > 1);
+      const { known, ...last } = pickLastDocs({
+        docs: docs.filter(d => d.organizationId === sub.organizationId && d.zohoCustomerId === sub.zohoCustomerId),
+        history: history.filter(h => h.subscriptionId === sub.id),
+        domainName: sub.domain.domainName,
+        itemName: shared ? sub.zohoItemName : null,
+      });
+      return known ? { ...sub, ...last } : sub;
+    });
   }
 
   // ------------------------------------------------------------------
@@ -2253,6 +2297,11 @@ export class SubscriptionsService {
         invoiceDate:      h.invoiceDate ? new Date(h.invoiceDate) : null,
       })),
     });
+    // A backfilled paid Pro-rata is history: its licences are not added again.
+    await this.prisma.$executeRaw`
+      UPDATE renewal_history SET quantity_applied_at = now()
+      WHERE subscription_id = ${subscriptionId}::uuid AND business_type = 'Pro-rata'
+        AND renewal_status = 'Paid' AND quantity_applied_at IS NULL`;
     return fresh.length;
   }
 
@@ -3478,7 +3527,8 @@ export class SubscriptionsService {
             lastInvoiceId: invoiceId,
           };
 
-          if (r.businessType === 'Renewal' && r.serviceStartDate && r.serviceEndDate) {
+          // Never move the period backwards when an older paid renewal is re-synced.
+          if (r.businessType === 'Renewal' && r.serviceStartDate && r.serviceEndDate && r.serviceEndDate > sub.endDate) {
             updateData.startDate       = r.serviceStartDate;
             updateData.endDate         = r.serviceEndDate;
             updateData.lifecycleStatus = 'Active';
@@ -3488,7 +3538,7 @@ export class SubscriptionsService {
             if (r.sellingPrice != null) updateData.subscriptionPrice = r.sellingPrice;
             if (r.quantity      != null) updateData.quantity           = r.quantity;
           } else if (r.businessType === 'ProRata' && r.quantity) {
-            updateData.quantity = Number(sub.quantity) + Number(r.quantity);
+            await applyProRataOnce(this.prisma, r);
           }
 
           await this.prisma.subscription.update({
@@ -4103,7 +4153,8 @@ export class SubscriptionsService {
         };
 
         if (historyRow.businessType === 'Renewal' &&
-            historyRow.serviceStartDate && historyRow.serviceEndDate) {
+            historyRow.serviceStartDate && historyRow.serviceEndDate &&
+            historyRow.serviceEndDate > sub.endDate) {
           updateData.startDate       = historyRow.serviceStartDate;
           updateData.endDate         = historyRow.serviceEndDate;
           updateData.lifecycleStatus = 'Active';
@@ -4111,7 +4162,7 @@ export class SubscriptionsService {
           nextRenewal.setDate(nextRenewal.getDate() + 1);
           updateData.nextRenewalDate = nextRenewal;
         } else if (historyRow.businessType === 'ProRata' && historyRow.quantity) {
-          updateData.quantity = Number(sub.quantity) + Number(historyRow.quantity);
+          await applyProRataOnce(this.prisma, historyRow);
         }
 
         await this.prisma.subscription.update({
@@ -4441,6 +4492,8 @@ export class SubscriptionsService {
         currency: true,
         exchangeRate: true,
         zohoCustomerId: true,
+        zohoItemId: true,
+        zohoItemName: true,
         organization: { select: { id: true } },
         domain: { select: { id: true, domainName: true } },
         renewalHistory: {
@@ -4489,13 +4542,21 @@ export class SubscriptionsService {
       const dates = [d.invoiceDate, d.quoteDate].filter(Boolean) as string[];
       return dates.length ? dates.sort()[dates.length - 1] : '';
     };
+    // Current and former names of the subscription's item (items get renamed in Zoho).
+    const item = await this.prisma.zohoCache.findFirst({
+      where: { organizationId: orgId, entityType: 'item', zohoId: sub.zohoItemId },
+      select: { displayName: true, aliasNames: true },
+    });
+    const itemNames = [sub.zohoItemName, item?.displayName, ...(item?.aliasNames ?? [])];
+
     const docs = allDocs
-      .map(doc => ({
-        ...doc,
-        domainLines: doc.lines.filter(
-          l => l.domain?.trim().toLowerCase() === domainName,
-        ),
-      }))
+      .map(doc => {
+        const match = matchItemLine(
+          doc.lines.filter(l => l.domain?.trim().toLowerCase() === domainName),
+          itemNames,
+        );
+        return { ...doc, domainLines: match.lines, syncLine: match.syncLine, itemMatch: match.itemMatch };
+      })
       .filter(doc => doc.domainLines.length > 0)
       .sort((a, b) => effDate(b).localeCompare(effDate(a)));
 

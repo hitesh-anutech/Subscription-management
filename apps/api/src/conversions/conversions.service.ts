@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { applyProRataOnce } from '../subscriptions/pro-rata';
 import type { QuickQuoteItem } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ZohoService } from '../zoho/zoho.service';
@@ -1228,7 +1229,8 @@ export class ConversionsService {
           };
 
           if (historyRow.businessType === 'Renewal' &&
-              historyRow.serviceStartDate && historyRow.serviceEndDate) {
+              historyRow.serviceStartDate && historyRow.serviceEndDate &&
+              historyRow.serviceEndDate > sub.endDate) {
             updateData.startDate       = historyRow.serviceStartDate;
             updateData.endDate         = historyRow.serviceEndDate;
             updateData.lifecycleStatus = 'Active';
@@ -1237,7 +1239,7 @@ export class ConversionsService {
             updateData.nextRenewalDate = nextRenewal;
           } else if (historyRow.businessType === 'ProRata' && historyRow.quantity) {
             // Dates UNCHANGED — only quantity increases
-            updateData.quantity = Number(sub.quantity) + Number(historyRow.quantity);
+            await applyProRataOnce(this.prisma, historyRow);
           }
 
           await this.prisma.subscription.update({

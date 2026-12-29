@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { applyProRataOnce } from '../subscriptions/pro-rata';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { ZohoService } from './zoho.service';
@@ -227,7 +228,8 @@ export class WebhookService {
         };
 
         if (historyRow.businessType === 'Renewal' &&
-            historyRow.serviceStartDate && historyRow.serviceEndDate) {
+            historyRow.serviceStartDate && historyRow.serviceEndDate &&
+            historyRow.serviceEndDate > sub.endDate) {
           updateData.startDate       = historyRow.serviceStartDate;
           updateData.endDate         = historyRow.serviceEndDate;
           updateData.lifecycleStatus = 'Active';
@@ -238,7 +240,7 @@ export class WebhookService {
           if (historyRow.quantity      != null) updateData.quantity           = historyRow.quantity;
         } else if (historyRow.businessType === 'ProRata' && historyRow.quantity) {
           // Dates UNCHANGED — only quantity increases (PRD §8A.2)
-          updateData.quantity = Number(sub.quantity) + Number(historyRow.quantity);
+          await applyProRataOnce(this.prisma, historyRow);
         }
 
         await this.prisma.subscription.update({

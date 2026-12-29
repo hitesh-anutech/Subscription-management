@@ -5,6 +5,7 @@ import { useState, useRef, useEffect, Fragment } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api, API_BASE } from '@/lib/api';
+import { useDismissOnOutside } from '@/lib/use-dismiss-on-outside';
 import { Trash2 } from 'lucide-react';
 import { deleteMultipleSubscriptionsAction } from '../actions';
 import { EditSubscriptionButton } from '../[id]/_components/edit-subscription-modal';
@@ -58,6 +59,8 @@ interface Subscription {
   nextRenewalPrice: string | null;
   lastInvoiceNumber: string | null;
   lastInvoiceDate: string | null;
+  lastQuoteId?: string | null;
+  lastInvoiceId?: string | null;
   organization: { id: string; name: string; zohoOrgId: string; dataCenter: string };
   domain: { id: string; domainName: string; googleCustomerId: string | null; googleResellerEmail: string | null };
   subscriptionCategory: string | null;
@@ -326,10 +329,11 @@ function DocCell({ sub, mode }: { sub: Subscription; mode: 'quote' | 'invoice' }
   const h = mode === 'invoice'
     ? sub.renewalHistory.find(r => r.invoiceNumber === sub.lastInvoiceNumber)
     : sub.renewalHistory.find(r => r.quoteNumber === sub.lastQuoteNumber);
-  const docId = mode === 'invoice' ? (h?.invoiceId ?? null) : (h?.invoiceId ?? h?.quoteId ?? null);
+  const fallbackId = (mode === 'invoice' ? sub.lastInvoiceId : sub.lastQuoteId) ?? null;
+  const docId = mode === 'invoice' ? (h?.invoiceId ?? fallbackId) : (h?.invoiceId ?? h?.quoteId ?? fallbackId);
   const kind: 'invoice' | 'estimate' = (mode === 'invoice' || !!h?.invoiceId) ? 'invoice' : 'estimate';
   const zohoEntity: 'invoices' | 'estimates' = mode === 'invoice' ? 'invoices' : 'estimates';
-  const zohoDocId = mode === 'invoice' ? h?.invoiceId : h?.quoteId;
+  const zohoDocId = (mode === 'invoice' ? h?.invoiceId : h?.quoteId) ?? fallbackId;
   const zohoHref = zohoDocId ? zohoUrl(sub.organization, zohoEntity, zohoDocId) : null;
 
   useEffect(() => { setMounted(true); }, []);
@@ -339,7 +343,7 @@ function DocCell({ sub, mode }: { sub: Subscription; mode: 'quote' | 'invoice' }
     if (!docNumber || !docId) return;
     fetchDoc(sub.organization.id, docId, kind, setFetchState);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // intentionally once on mount
+  }, [docId]);
 
   // When quote is invoiced in Zoho but lastInvoiceNumber is missing, silently sync
   useEffect(() => {
@@ -434,6 +438,28 @@ function LastQuoteCell({ sub }: { sub: Subscription }) { return <DocCell sub={su
 function LastInvoiceCell({ sub }: { sub: Subscription }) { return <DocCell sub={sub} mode="invoice" />; }
 
 const COMMENTS_POPUP_W = 340;
+const COMMENTS_POPUP_H = 340; // header + max list height + input
+
+/** Vertical anchor for a fixed popup: below the button, or above it when there is more room there. */
+function popupVertical(rect: DOMRect, height: number): { top?: number; bottom?: number } {
+  const spaceBelow = window.innerHeight - rect.bottom;
+  return spaceBelow < height && rect.top > spaceBelow
+    ? { bottom: window.innerHeight - rect.top + 6 }
+    : { top: rect.bottom + 6 };
+}
+
+/** Keeps a fixed popup next to its button while the page or table scrolls. */
+function useFollowAnchor(open: boolean, place: () => void) {
+  const placeRef = useRef(place);
+  placeRef.current = place;
+  useEffect(() => {
+    if (!open) return;
+    const update = () => placeRef.current();
+    window.addEventListener('scroll', update, true);
+    window.addEventListener('resize', update);
+    return () => { window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update); };
+  }, [open]);
+}
 
 // ─── Google Reseller Types ────────────────────────────────────────────────────
 
@@ -845,7 +871,7 @@ export function GoogleResellerButton({ domainId, domainName, googleCustomerId, s
 function RowCommentsButton({ subscriptionId, commentCount: initialCount, onOpenChange }: { subscriptionId: string; commentCount: number; onOpenChange?: (open: boolean) => void }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [popupPos, setPopupPos] = useState<{ x: number; y: number } | null>(null);
+  const [popupPos, setPopupPos] = useState<{ x: number; top?: number; bottom?: number } | null>(null);
   const [mounted, setMounted] = useState(false);
   const [comments, setComments] = useState<Comment[]>([]);
   const [count, setCount] = useState(initialCount);
@@ -870,12 +896,20 @@ function RowCommentsButton({ subscriptionId, commentCount: initialCount, onOpenC
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
 
-  const openPopup = async () => {
+  const popupRef = useRef<HTMLDivElement>(null);
+  useDismissOnOutside(open, [popupRef, btnRef], () => setOpen(false));
+
+  const placePopup = () => {
     if (!btnRef.current) return;
     const rect = btnRef.current.getBoundingClientRect();
     const x = Math.max(8, Math.min(rect.right - COMMENTS_POPUP_W, window.innerWidth - COMMENTS_POPUP_W - 8));
-    const y = rect.bottom + 6;
-    setPopupPos({ x, y });
+    setPopupPos({ x, ...popupVertical(rect, COMMENTS_POPUP_H) });
+  };
+  useFollowAnchor(open, placePopup);
+
+  const openPopup = async () => {
+    if (!btnRef.current) return;
+    placePopup();
     setOpen(true);
     if (!loaded) {
       setLoading(true);
@@ -950,9 +984,9 @@ function RowCommentsButton({ subscriptionId, commentCount: initialCount, onOpenC
 
       {open && popupPos && mounted && createPortal(
         <>
-          <div className="fixed inset-0 z-[9998]" onClick={() => setOpen(false)} />
           <div
-            style={{ position: 'fixed', left: popupPos.x, top: popupPos.y, width: COMMENTS_POPUP_W, zIndex: 9999 }}
+            ref={popupRef}
+            style={{ position: 'fixed', left: popupPos.x, top: popupPos.top, bottom: popupPos.bottom, width: COMMENTS_POPUP_W, zIndex: 9999 }}
             onClick={e => e.stopPropagation()}
           >
             <div className="bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
@@ -1044,7 +1078,9 @@ interface RZDoc {
   invoiceId: string | null; invoiceNumber: string | null; invoiceDate: string | null;
   invoiceStatus: string | null; invoiceTotal: number | null; invoiceBalance: number | null;
   businessType: string | null;
-  domainLines: RZDLine[];
+  domainLines: Array<RZDLine & { isSubscriptionItem: boolean }>;
+  syncLine: RZDLine | null;
+  itemMatch: 'matched' | 'none' | 'ambiguous';
   lines?: RZDLine[];   // all line items of the doc (for the hover-details tooltip)
 }
 interface RZSub {
@@ -1065,9 +1101,10 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
   orgZohoId: string; orgDataCenter: string;
   onOpenChange?: (open: boolean) => void;
 }) {
+  const router = useRouter();
   const btnRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [popupPos, setPopupPos] = useState<{ x: number; y: number } | null>(null);
+  const [popupPos, setPopupPos] = useState<{ x: number; top?: number; bottom?: number } | null>(null);
   const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<RZResponse | null>(null);
@@ -1103,6 +1140,7 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
       const data = await res.json() as RZResponse;
       setResult(data);
       setActionStates({});
+      router.refresh(); // the sync may have updated Last Quote / Last Invoice
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sync failed');
     } finally {
@@ -1110,15 +1148,23 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
     }
   }
 
-  function openPopup() {
+  const popupRef = useRef<HTMLDivElement>(null);
+  useDismissOnOutside(open, [popupRef, btnRef], () => { setOpen(false); setHoverTip(null); });
+
+  function placePopup() {
     if (!btnRef.current) return;
     const rect = btnRef.current.getBoundingClientRect();
     const MARGIN = 12;
     const x = Math.max(MARGIN, Math.min(rect.right - REFRESH_POPUP_W, window.innerWidth - REFRESH_POPUP_W - MARGIN));
-    const spaceBelow = window.innerHeight - rect.bottom - MARGIN;
-    const spaceAbove = rect.top - MARGIN;
-    setMaxH(Math.min(460, Math.max(spaceBelow, spaceAbove) - 48));
-    setPopupPos({ x, y: rect.bottom + 6 });
+    const vertical = popupVertical(rect, 460);
+    const space = vertical.bottom === undefined ? window.innerHeight - rect.bottom : rect.top;
+    setMaxH(Math.min(460, space - MARGIN - 48)); // 48 = popup header + offset
+    setPopupPos({ x, ...vertical });
+  }
+  useFollowAnchor(open, placePopup);
+
+  function openPopup() {
+    placePopup();
     setOpen(true);
     if (!result) void doFetch();
   }
@@ -1175,8 +1221,8 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
             quoteStatus: doc.quoteStatus || undefined,
             startDate: line.startDate || undefined,
             endDate: line.endDate || undefined,
-            quantity: line.qty,
-            price: line.rate,
+            quantity: doc.syncLine?.qty,
+            price: doc.syncLine?.rate,
             businessType: doc.businessType || undefined,
           }],
         }),
@@ -1309,9 +1355,9 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
 
       {open && popupPos && mounted && createPortal(
         <>
-          <div className="fixed inset-0 z-[9998]" onClick={() => setOpen(false)} />
           <div
-            style={{ position: 'fixed', left: popupPos.x, top: popupPos.y, width: REFRESH_POPUP_W, zIndex: 9999 }}
+            ref={popupRef}
+            style={{ position: 'fixed', left: popupPos.x, top: popupPos.top, bottom: popupPos.bottom, width: REFRESH_POPUP_W, zIndex: 9999 }}
             onClick={e => e.stopPropagation()}
           >
             <div className="bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
@@ -1384,7 +1430,8 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
                     )}
 
                     {result.docs.map(doc => {
-                      const line = doc.domainLines[0];
+                      // Dates come from the subscription's own line; the first line is only a fallback for history.
+                      const line = doc.syncLine ?? doc.domainLines[0];
                       if (!line) return null;
 
                       const lineEndDate = line.endDate ? new Date(line.endDate) : null;
@@ -1396,6 +1443,9 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
                         (doc.quoteNumber   && h.quoteNumber   === doc.quoteNumber),
                       );
                       const proRata = /pro.?rata/i.test(doc.businessType ?? '');
+                      const matched = doc.syncLine !== null;
+                      // A quote alone must not move the subscription: syncing needs an invoice.
+                      const invoiced = !!doc.invoiceId && doc.invoiceStatus?.toLowerCase() !== 'void';
 
                       const docDate   = doc.invoiceDate ?? doc.quoteDate;
                       const rawStatus = (doc.invoiceStatus ?? doc.quoteStatus ?? '').toLowerCase();
@@ -1493,29 +1543,37 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
                             )}
                           </div>
 
-                          {/* Line item data */}
-                          <div className="mt-1 text-[10px] text-slate-600 flex items-center gap-1 flex-wrap">
-                            {line.startDate && line.endDate && (
-                              <>
-                                <span>{fmtShort(line.startDate)}</span>
-                                <span className="text-slate-300">→</span>
-                                <span className={datesAhead ? 'font-semibold text-amber-700' : ''}>{fmtShort(line.endDate)}</span>
-                                <span className="text-slate-300">·</span>
-                              </>
-                            )}
-                            <span>Qty {line.qty}</span>
-                            {line.rate > 0 && (
-                              <>
-                                <span className="text-slate-300">·</span>
-                                <span>{sym}{line.rate.toLocaleString('en-IN', { maximumFractionDigits: 0 })}/unit</span>
-                              </>
-                            )}
-                            {datesAhead && <span className="text-[9px] text-amber-600 font-medium">▲ newer dates</span>}
+                          {/* Every line of this document for the domain; the subscription's item is highlighted */}
+                          <div className="mt-1.5 space-y-1">
+                            {doc.domainLines.map(l => (
+                              <div key={l.id} className={`rounded px-1.5 py-1 text-[10px] ${l.isSubscriptionItem ? 'bg-blue-50 border border-blue-100' : 'border border-slate-100'}`}>
+                                <p className={l.isSubscriptionItem ? 'font-semibold text-slate-700' : 'text-slate-500'}>{l.name}</p>
+                                <p className="text-slate-600 flex items-center gap-1.5 flex-wrap">
+                                  {l.startDate && l.endDate && (
+                                    <>
+                                      <span>{fmtShort(l.startDate)}</span>
+                                      <span className="text-slate-300">→</span>
+                                      <span className={datesAhead && l.isSubscriptionItem ? 'font-semibold text-amber-700' : ''}>{fmtShort(l.endDate)}</span>
+                                      <span className="text-slate-300">·</span>
+                                    </>
+                                  )}
+                                  <span>Qty {l.qty}</span>
+                                  {l.rate > 0 && <span>· {sym}{l.rate.toLocaleString('en-IN', { maximumFractionDigits: 0 })}/unit</span>}
+                                </p>
+                              </div>
+                            ))}
                           </div>
+                          {doc.itemMatch !== 'matched' && (
+                            <p className="mt-1 text-[10px] text-red-600">
+                              {doc.itemMatch === 'none'
+                                ? "⚠ No line matches this subscription's item, so its data cannot be synced."
+                                : "⚠ This item appears on several lines with different rates or periods, so its data cannot be synced."}
+                            </p>
+                          )}
 
                           {/* Action buttons */}
                           <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                            {datesAhead && !proRata ? (
+                            {datesAhead && !proRata && invoiced && matched ? (
                               /* Non-pro-rata invoice with newer dates: one button syncs
                                  dates + qty + price AND adds to history if missing. */
                               <>
@@ -1536,7 +1594,7 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
                               </>
                             ) : (
                               <>
-                                {datesAhead && (
+                                {datesAhead && invoiced && matched && (
                                   <button
                                     onClick={() => void handleSyncDates(doc, line)}
                                     disabled={syncSt === 'loading' || syncSt === 'done'}
@@ -1632,14 +1690,14 @@ function StatusBadge({ status, endDate }: { status: string; endDate: string }) {
 // ─── Column Customization ────────────────────────────────────────────────────
 
 const COLUMN_DEFS = [
-  { id: 'domain',       label: 'Domain',       defaultOn: true,  defaultW: 160, sortable: true  },
-  { id: 'item',         label: 'Item',         defaultOn: true,  defaultW: 240, sortable: true  },
-  { id: 'qty_price',    label: 'Qty / Price',  defaultOn: true,  defaultW: 120, sortable: false },
-  { id: 'status',       label: 'Status',       defaultOn: true,  defaultW: 110, sortable: true  },
-  { id: 'last_quote',   label: 'Last Quote',   defaultOn: true,  defaultW: 140, sortable: true  },
-  { id: 'last_invoice', label: 'Last Invoice', defaultOn: true,  defaultW: 140, sortable: true  },
+  { id: 'domain',       label: 'Domain',       defaultOn: true,  defaultW: 180, sortable: true  },
+  { id: 'item',         label: 'Item',         defaultOn: true,  defaultW: 270, sortable: true  },
+  { id: 'qty_price',    label: 'Qty / Price',  defaultOn: true,  defaultW: 130, sortable: false },
+  { id: 'status',       label: 'Status',       defaultOn: true,  defaultW: 125, sortable: true  },
+  { id: 'last_quote',   label: 'Last Quote',   defaultOn: true,  defaultW: 150, sortable: true  },
+  { id: 'last_invoice', label: 'Last Invoice', defaultOn: true,  defaultW: 160, sortable: true  },
   { id: 'reseller',     label: 'Reseller',     defaultOn: false, defaultW: 150, sortable: false },
-  { id: 'gws_recon',    label: 'Recon',        defaultOn: true,  defaultW: 90,  sortable: false },
+  { id: 'gws_recon',    label: 'Recon',        defaultOn: true,  defaultW: 110,  sortable: false },
 ] as const;
 
 type ColId = (typeof COLUMN_DEFS)[number]['id'];
@@ -1919,9 +1977,9 @@ export function SubscriptionsTable({
   };
 
   // ── Table layout ──────────────────────────────────────────────────────────
-  const CUSTOMER_W = 180;
+  const CUSTOMER_W = 230;
   const CHECKBOX_W = 44;
-  const ACTIONS_W  = 64;
+  const ACTIONS_W  = 156; // 4 x 28px buttons + gaps + cell padding
   const tableMinWidth = CHECKBOX_W + CUSTOMER_W + orderedVisible.reduce((s, c) => s + getW(c.id), 0) + ACTIONS_W;
 
   const [selectedIds, setSelectedIds] = useState<string[]>(initialSelectedIds ?? []);
@@ -2601,7 +2659,7 @@ export function SubscriptionsTable({
 
       {/* Scrollable table — sticky header, H + V scroll, fixed layout */}
       <div className="rounded-xl border border-slate-200 overflow-auto max-h-[calc(100vh-290px)] bg-white">
-        <table className="text-sm" style={{ tableLayout: 'fixed', minWidth: tableMinWidth }}>
+        <table className="w-full text-sm" style={{ tableLayout: 'fixed', minWidth: tableMinWidth }}>
           <colgroup>
             <col style={{ width: CHECKBOX_W }} />
             <col style={{ width: CUSTOMER_W }} />
@@ -2655,7 +2713,7 @@ export function SubscriptionsTable({
                 </th>
               ))}
               {/* Actions */}
-              <th className="px-3 py-3" style={{ width: ACTIONS_W }} />
+              <th className="px-3 py-3 sticky right-0 bg-slate-50" style={{ width: ACTIONS_W }} />
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -2678,7 +2736,7 @@ export function SubscriptionsTable({
                             className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                           />
                         </td>
-                        <td colSpan={1 + orderedVisible.length} className="px-4 py-2">
+                        <td colSpan={2 + orderedVisible.length} className="px-4 py-2">
                           <div className="flex items-center gap-3">
                             <button onClick={() => toggleGroupCollapse(customerKey)} className="text-slate-400 hover:text-slate-700 text-[11px] font-bold w-4 text-center shrink-0">
                               {isCollapsed ? '▶' : '▼'}
@@ -2693,10 +2751,6 @@ export function SubscriptionsTable({
                             <span className="text-[11px] text-slate-500 bg-slate-200 px-2 py-0.5 rounded-full shrink-0">
                               {groupSubs.length} subscription{groupSubs.length !== 1 ? 's' : ''}
                             </span>
-                          </div>
-                        </td>
-                        <td className="px-4 py-2 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
                             <button onClick={() => handleGroupQuote(groupSubs)} disabled={isQuoting}
                               className="px-3 py-1 bg-blue-600 text-white text-[11px] font-semibold rounded-lg hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap">
                               {isQuoting ? 'Generating…' : 'Generate Quote'}
@@ -2719,7 +2773,7 @@ export function SubscriptionsTable({
                             className={`transition-colors cursor-pointer ${
                               activeRowId === sub.id
                                 ? 'bg-amber-50 ring-1 ring-inset ring-amber-300'
-                                : isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/80'
+                                : isSelected ? 'bg-blue-50' : 'bg-white hover:bg-slate-50'
                             }`}>
                             <td className="px-4 py-2.5 pl-9" onClick={e => e.stopPropagation()}>
                               <input type="checkbox" checked={isSelected} onChange={() => toggleOne(sub.id)} className="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
@@ -2734,12 +2788,14 @@ export function SubscriptionsTable({
                                 {renderCell(sub, col.id, resellerNames)}
                               </td>
                             ))}
-                            <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
+                            <td className="px-3 py-2.5 sticky right-0 bg-inherit" onClick={e => e.stopPropagation()}>
                               <div className="flex items-center justify-end gap-1.5">
                                 {sub.zohoItemName?.toLowerCase().includes('google workspace') && (
                                   <GoogleResellerButton domainId={sub.domain.id} domainName={sub.domain.domainName} googleCustomerId={sub.domain.googleCustomerId} showAlert={sub.subscriptionCategory === 'google_workspace' && sub._count.googleResellerMatches === 0} onOpenChange={rowPopupHandler(sub.id)} />
                                 )}
                                 <RowCommentsButton subscriptionId={sub.id} commentCount={sub._count.comments} onOpenChange={rowPopupHandler(sub.id)} />
+                                <RefreshZohoButton subscriptionId={sub.id} domainName={sub.domain.domainName} zohoCustomerId={sub.zohoCustomerId} orgZohoId={sub.organization.zohoOrgId} orgDataCenter={sub.organization.dataCenter}
+                                  onOpenChange={rowPopupHandler(sub.id)} />
                                 <EditSubscriptionButton iconOnly subscriptionId={sub.id} itemId={sub.zohoItemId} itemName={sub.zohoItemName ?? ''} orgId={sub.organization.id}
                                   quantity={Number(sub.quantity)} currency={sub.currency ?? 'INR'} exchangeRate={Number(sub.exchangeRate ?? 1)} billingCycle={sub.billingCycle}
                                   price={Number(sub.subscriptionPrice)} nextRenewalPrice={sub.nextRenewalPrice !== null ? Number(sub.nextRenewalPrice) : null}
@@ -2759,7 +2815,7 @@ export function SubscriptionsTable({
                       className={`transition-colors cursor-pointer ${
                         activeRowId === sub.id
                           ? 'bg-amber-50 ring-1 ring-inset ring-amber-300'
-                          : isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/80'
+                          : isSelected ? 'bg-blue-50' : 'bg-white hover:bg-slate-50'
                       }`}>
                       <td className="px-4 py-2.5" onClick={e => e.stopPropagation()}>
                         <input type="checkbox" checked={isSelected} onChange={() => toggleOne(sub.id)} className="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
@@ -2782,7 +2838,7 @@ export function SubscriptionsTable({
                           {renderCell(sub, col.id, resellerNames)}
                         </td>
                       ))}
-                      <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
+                      <td className="px-3 py-2.5 sticky right-0 bg-inherit" onClick={e => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-1.5">
                           {sub.zohoItemName?.toLowerCase().includes('google workspace') && (
                             <GoogleResellerButton domainId={sub.domain.id} domainName={sub.domain.domainName} googleCustomerId={sub.domain.googleCustomerId} showAlert={sub.subscriptionCategory === 'google_workspace' && sub._count.googleResellerMatches === 0} onOpenChange={rowPopupHandler(sub.id)} />

@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
+import { useDismissOnOutside } from '@/lib/use-dismiss-on-outside';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3001/api';
 const POPUP_W = 500;
@@ -34,7 +35,9 @@ interface RZDoc {
   invoiceId: string | null; invoiceNumber: string | null; invoiceDate: string | null;
   invoiceStatus: string | null; invoiceTotal: number | null; invoiceBalance: number | null;
   businessType: string | null;
-  domainLines: RZDLine[];
+  domainLines: Array<RZDLine & { isSubscriptionItem: boolean }>;
+  syncLine: RZDLine | null;
+  itemMatch: 'matched' | 'none' | 'ambiguous';
 }
 interface RZSub {
   id: string; startDate: string; endDate: string;
@@ -62,7 +65,7 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
   const btnRef  = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const [open, setOpen]       = useState(false);
-  const [popupPos, setPopupPos] = useState<{ top: number; left: number } | null>(null);
+  const [popupPos, setPopupPos] = useState<{ top?: number; bottom?: number; left: number; maxHeight: number } | null>(null);
   const [loading, setLoading]   = useState(false);
   const [result,  setResult]    = useState<RZResponse | null>(null);
   const [error,   setError]     = useState<string | null>(null);
@@ -75,7 +78,15 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
     if (!btnRef.current) return;
     const rect = btnRef.current.getBoundingClientRect();
     const left = Math.min(rect.right - POPUP_W, window.innerWidth - POPUP_W - 16);
-    setPopupPos({ top: rect.bottom + 8, left: Math.max(8, left) });
+    // Open on whichever side of the button has more room, and never grow past the screen edge.
+    const spaceBelow = window.innerHeight - rect.bottom - 16;
+    const spaceAbove = rect.top - 16;
+    const above = spaceBelow < 420 && spaceAbove > spaceBelow;
+    setPopupPos({
+      ...(above ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 }),
+      left: Math.max(8, left),
+      maxHeight: Math.max(200, above ? spaceAbove : spaceBelow),
+    });
   }
 
   async function doFetch() {
@@ -89,6 +100,7 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
       const data = await res.json() as RZResponse;
       setResult(data);
       setActionStates({});
+      router.refresh(); // the sync may have updated Last Quote / Last Invoice
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sync failed');
     } finally {
@@ -102,18 +114,7 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
     if (!result) void doFetch();
   }
 
-  // Close on outside click
-  useEffect(() => {
-    if (!open) return;
-    function onDown(e: MouseEvent) {
-      if (
-        popupRef.current && !popupRef.current.contains(e.target as Node) &&
-        btnRef.current   && !btnRef.current.contains(e.target as Node)
-      ) setOpen(false);
-    }
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [open]);
+  useDismissOnOutside(open, [popupRef, btnRef], () => setOpen(false));
 
   // Reposition on scroll / resize
   useEffect(() => {
@@ -177,8 +178,8 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
             quoteStatus:   doc.quoteStatus   || undefined,
             startDate:     line.startDate    || undefined,
             endDate:       line.endDate      || undefined,
-            quantity:      line.qty,
-            price:         line.rate,
+            quantity:      doc.syncLine?.qty,
+            price:         doc.syncLine?.rate,
             businessType:  doc.businessType  || undefined,
           }],
         }),
@@ -303,10 +304,9 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
 
       {mounted && open && popupPos && createPortal(
         <>
-          <div style={{ position: 'fixed', inset: 0, zIndex: 9998 }} onMouseDown={() => setOpen(false)} />
           <div
             ref={popupRef}
-            style={{ position: 'fixed', top: popupPos.top, left: popupPos.left, width: POPUP_W, zIndex: 9999, maxHeight: 'calc(100vh - 120px)' }}
+            style={{ position: 'fixed', top: popupPos.top, bottom: popupPos.bottom, left: popupPos.left, width: POPUP_W, zIndex: 9999, maxHeight: popupPos.maxHeight }}
             className="bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col"
           >
             {/* Header */}
@@ -330,7 +330,7 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
             </div>
 
             {/* Body */}
-            <div className="px-4 py-3 overflow-y-auto">
+            <div className="px-4 py-3 overflow-y-auto min-h-0">
               {loading && !result && (
                 <div className="py-8 flex flex-col items-center gap-2">
                   <span className="inline-block w-6 h-6 border-2 border-amber-200 border-t-amber-500 rounded-full animate-spin" />
@@ -366,7 +366,8 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
 
                   <div className="space-y-2">
                     {result.docs.map(doc => {
-                      const line = doc.domainLines[0];
+                      // Dates come from the subscription's own line; the first line is only a fallback for history.
+                      const line = doc.syncLine ?? doc.domainLines[0];
                       if (!line) return null;
 
                       const lineEnd    = line.endDate ? new Date(line.endDate) : null;
@@ -378,6 +379,10 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
                         (doc.quoteNumber   && h.quoteNumber   === doc.quoteNumber),
                       );
                       const proRata = /pro.?rata/i.test(doc.businessType ?? '');
+
+                      // A quote alone must not move the subscription: syncing needs an invoice.
+                      const matched = doc.syncLine !== null;
+                      const invoiced = !!doc.invoiceId && doc.invoiceStatus?.toLowerCase() !== 'void';
 
                       const docDate   = doc.invoiceDate ?? doc.quoteDate;
                       const rawStatus = (doc.invoiceStatus ?? doc.quoteStatus ?? '').toLowerCase();
@@ -454,31 +459,38 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
                             )}
                           </div>
 
-                          {/* Line data */}
-                          {(line.startDate || line.endDate || line.qty > 0 || line.rate > 0) && (
-                            <div className="mt-1.5 text-xs text-slate-600 flex items-center gap-1.5 flex-wrap">
-                              {line.startDate && line.endDate && (
-                                <>
-                                  <span>{fmtD(line.startDate)}</span>
-                                  <span className="text-slate-300">→</span>
-                                  <span className={datesAhead ? 'font-semibold text-amber-700' : ''}>{fmtD(line.endDate)}</span>
-                                  <span className="text-slate-300">·</span>
-                                </>
-                              )}
-                              {line.qty > 0 && <span>Qty {line.qty}</span>}
-                              {line.rate > 0 && (
-                                <>
-                                  <span className="text-slate-300">·</span>
-                                  <span>{sym}{line.rate.toLocaleString('en-IN', { maximumFractionDigits: 0 })}/unit</span>
-                                </>
-                              )}
-                            </div>
+                          {/* Every line of this document for the domain; the subscription's item is highlighted */}
+                          <div className="mt-1.5 space-y-1">
+                            {doc.domainLines.map(l => (
+                              <div key={l.id} className={`rounded px-1.5 py-1 text-xs ${l.isSubscriptionItem ? 'bg-blue-50 border border-blue-100' : 'border border-slate-100'}`}>
+                                <p className={l.isSubscriptionItem ? 'font-semibold text-slate-700' : 'text-slate-500'}>{l.name}</p>
+                                <p className="text-slate-600 flex items-center gap-1.5 flex-wrap">
+                                  {l.startDate && l.endDate && (
+                                    <>
+                                      <span>{fmtD(l.startDate)}</span>
+                                      <span className="text-slate-300">→</span>
+                                      <span className={datesAhead && l.isSubscriptionItem ? 'font-semibold text-amber-700' : ''}>{fmtD(l.endDate)}</span>
+                                      <span className="text-slate-300">·</span>
+                                    </>
+                                  )}
+                                  <span>Qty {l.qty}</span>
+                                  {l.rate > 0 && <span>· {sym}{l.rate.toLocaleString('en-IN', { maximumFractionDigits: 0 })}/unit</span>}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                          {doc.itemMatch !== 'matched' && (
+                            <p className="mt-1 text-xs text-red-600">
+                              {doc.itemMatch === 'none'
+                                ? "⚠ No line matches this subscription's item, so its data cannot be synced."
+                                : "⚠ This item appears on several lines with different rates or periods, so its data cannot be synced."}
+                            </p>
                           )}
 
                           {/* Actions */}
                           <div className="mt-2 flex items-center gap-2 flex-wrap">
-                            {datesAhead && !proRata ? (
-                              /* Non-pro-rata invoice with newer dates: one button syncs
+                            {datesAhead && !proRata && invoiced && matched ? (
+                              /* Non-pro-rata INVOICE with newer dates: one button syncs
                                  dates + qty + price AND adds to history if missing. */
                               <>
                                 <button
@@ -502,7 +514,7 @@ export function ZohoDocsButton({ subscriptionId, org, domainName, currency }: Pr
                               </>
                             ) : (
                               <>
-                                {datesAhead && (
+                                {datesAhead && invoiced && matched && (
                                   <button
                                     onClick={() => void handleSyncDates(doc, line)}
                                     disabled={syncSt === 'loading' || syncSt === 'done'}

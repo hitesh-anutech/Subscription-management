@@ -877,6 +877,9 @@ model RenewalHistory {
 
   bulkRenewalBatchId      String?   @map("bulk_renewal_batch_id") @db.Uuid
 
+  // Set once a Pro-rata row's licences have been added to the subscription.
+  quantityAppliedAt       DateTime? @map("quantity_applied_at") @db.Timestamptz
+
   subscription            Subscription  @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
   organization            Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   domain                  Domain        @relation(fields: [domainId], references: [id], onDelete: Restrict)

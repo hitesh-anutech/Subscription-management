@@ -1684,10 +1684,13 @@ export class ZohoService {
     const invBtCf = invFm.business_type as string | undefined;
 
     type CfEntry = { api_name: string; value: string | number };
-    const cfStr = (cfs: CfEntry[] | undefined, key: string | undefined): string | null => {
-      if (!key || !cfs?.length) return null;
-      const f = cfs.find(c => c.api_name === key);
-      return f?.value != null ? String(f.value) : null;
+    // Zoho DETAIL responses nest custom fields in `custom_fields[]`, but LIST responses
+    // put them on the record itself (e.g. `cf_new_business: "Renewal"`) — read both.
+    const cfStr = (doc: { custom_fields?: CfEntry[] }, key: string | undefined): string | null => {
+      if (!key) return null;
+      const value = doc.custom_fields?.find(c => c.api_name === key)?.value
+        ?? (doc as unknown as Record<string, unknown>)[key];
+      return value != null && value !== '' ? String(value) : null;
     };
 
     type EstItem = {
@@ -1802,8 +1805,8 @@ export class ZohoService {
       if (inv) pairedInvIds.add(inv.invoice_id);
       // Business type: prefer estimate CF, fall back to invoice CF
       const businessType =
-        cfStr(est.custom_fields, estBtCf) ??
-        (inv ? cfStr(inv.custom_fields, invBtCf) : null);
+        cfStr(est, estBtCf) ??
+        (inv ? cfStr(inv, invBtCf) : null);
       docs.push({
         quoteId:       est.estimate_id,      quoteNumber: est.estimate_number,
         quoteDate:     est.date,             quoteStatus: est.status,
@@ -1823,7 +1826,7 @@ export class ZohoService {
           invoiceId:    inv.invoice_id,    invoiceNumber: inv.invoice_number,
           invoiceDate:  inv.date,          invoiceStatus: inv.status,
           invoiceTotal: inv.total ?? null, invoiceBalance: inv.balance ?? null,
-          businessType: cfStr(inv.custom_fields, invBtCf),
+          businessType: cfStr(inv, invBtCf),
         });
       }
     }
@@ -1838,7 +1841,8 @@ export class ZohoService {
       return this.prisma.zohoCustomerDoc.upsert({
         where: { uq_zoho_customer_doc: { organizationId: orgId, zohoCustomerId, docKey } },
         create: { organizationId: orgId, zohoCustomerId, docKey, ...doc, syncedAt: now },
-        update: { ...doc, syncedAt: now },
+        // A sync that finds no type must not wipe one learnt from the detail record.
+        update: { ...doc, businessType: doc.businessType ?? undefined, syncedAt: now },
       });
     }));
 
