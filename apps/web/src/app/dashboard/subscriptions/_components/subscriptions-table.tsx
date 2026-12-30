@@ -1,5 +1,6 @@
 'use client';
 
+import { OrgBadge } from '@/components/org-badge';
 import Link from 'next/link';
 import { useState, useRef, useEffect, Fragment } from 'react';
 import { createPortal } from 'react-dom';
@@ -2780,7 +2781,7 @@ export function SubscriptionsTable({
                             </td>
                             {/* Customer (org name in grouped view) */}
                             <td className="px-4 py-2.5 overflow-hidden">
-                              <p className="text-[11px] text-slate-400 truncate">{sub.organization.name}</p>
+                              <OrgBadge name={sub.organization.name} />
                             </td>
                             {orderedVisible.map(col => (
                               <td key={col.id} style={{ width: getW(col.id) }} className={CELL_CLS[col.id]}
@@ -2830,7 +2831,7 @@ export function SubscriptionsTable({
                         ) : (
                           <p className="font-semibold text-slate-800 truncate text-[13px]">{sub.zohoCustomerName ?? '—'}</p>
                         )}
-                        <p className="text-[11px] text-slate-400 mt-0.5 truncate">{sub.organization.name}</p>
+                        <div className="mt-0.5"><OrgBadge name={sub.organization.name} /></div>
                       </td>
                       {orderedVisible.map(col => (
                         <td key={col.id} style={{ width: getW(col.id) }} className={CELL_CLS[col.id]}

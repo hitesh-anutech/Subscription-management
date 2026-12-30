@@ -1,5 +1,6 @@
 'use client';
 
+import { OrgBadge } from '@/components/org-badge';
 import Link from 'next/link';
 import { Fragment, useState, useTransition } from 'react';
 import { Trash } from 'lucide-react';
@@ -373,7 +374,7 @@ export function DomainsTable({ domains }: { domains: Domain[] }) {
                         <span className="text-slate-400 text-xs">—</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-600">{d.organization.name}</td>
+                    <td className="px-4 py-3"><OrgBadge name={d.organization.name} /></td>
                     <td className="px-4 py-3 text-center">
                       <span className="inline-block px-2 py-1 rounded bg-blue-200 text-blue-800 text-xs font-semibold">
                         {d.activeSubsCount}

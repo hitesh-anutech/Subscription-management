@@ -1,5 +1,6 @@
 'use client';
 
+import { OrgBadge } from '@/components/org-badge';
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -185,9 +186,7 @@ export function GlobalSearch() {
                         <span className="text-[13px] font-bold text-slate-800 leading-tight">{r.title}</span>
                         <span className="font-mono text-[10px] text-slate-400">{r.subtitle}</span>
                         {r.details?.orgName && (
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                            {r.details.orgName}
-                          </span>
+                          <OrgBadge name={r.details.orgName} />
                         )}
                         {r.status && (
                           <span className={`text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full ${STATUS_CHIP[r.status] ?? 'bg-slate-200 text-slate-600'}`}>
@@ -236,7 +235,9 @@ export function GlobalSearch() {
                         {r.subtitle && (
                           <p className="text-[11px] text-slate-400 truncate mt-0.5 leading-tight">{r.subtitle}</p>
                         )}
-                        {r.extra && (
+                        {r.extra && (r.type === 'domain' || r.type === 'customer') ? (
+                          <div className="mt-1"><OrgBadge name={r.extra} /></div>
+                        ) : r.extra && (
                           <span className="inline-block mt-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200/80">
                             {r.extra}
                           </span>

@@ -1,5 +1,6 @@
 'use client';
 
+import { OrgBadge } from '@/components/org-badge';
 import Link from 'next/link';
 import { useState, useTransition, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
@@ -342,7 +343,7 @@ function BillingHistoryRow({ item, idx }: { item: BillingHistoryItem; idx: numbe
               {item.zohoCustomerName ?? 'Unknown'}
             </span>
           )}
-          <span className="text-[10px] text-slate-400 bg-slate-100 px-1.5 rounded">{item.organization.name}</span>
+          <OrgBadge name={item.organization.name} />
         </td>
         <td className="py-3 px-4">
           <span className="block text-slate-800 font-medium">{item.businessType}</span>

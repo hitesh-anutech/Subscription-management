@@ -1,3 +1,4 @@
+import { OrgBadge } from '@/components/org-badge';
 import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { notFound } from 'next/navigation';
@@ -227,7 +228,7 @@ export default async function SubscriptionDetailPage({ params }: { params: Promi
         <div className="flex items-center gap-3 mt-1 text-sm text-slate-500">
           <span>{sub.domain.domainName}</span>
           <span>·</span>
-          <span>{sub.organization.name}</span>
+          <OrgBadge name={sub.organization.name} />
           <span>·</span>
           <ChangeStatusButton subscriptionId={sub.id} currentStatus={sub.lifecycleStatus} />
           <HistoryDialog entityType="subscription" entityId={sub.id} title={`Subscription History: ${sub.subscriptionNumber}`} />
