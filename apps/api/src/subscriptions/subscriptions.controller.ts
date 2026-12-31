@@ -56,6 +56,12 @@ export class SubscriptionsController {
     });
   }
 
+  /** GET /api/subscriptions/alerts — every expired and soon-expiring subscription */
+  @Get('alerts')
+  alerts() {
+    return this.service.listAlerts();
+  }
+
   /** GET /api/subscriptions/export-csv */
   @Get('export-csv')
   async exportCsv(

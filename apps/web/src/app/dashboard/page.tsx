@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { createServerApi, SESSION_COOKIE } from '@/lib/api';
+import { getCurrentUser } from '@/lib/auth';
 import { CreateNewButton } from './_components/create-new-button';
 import { AlertsPanel } from './_components/alerts-panel';
 import type { ExpiringSubscription } from './_components/alerts-panel';
@@ -24,25 +25,36 @@ export default async function DashboardPage() {
   let expiredSubs: ExpiringSubscription[] = [];
 
   try {
-    const [subStats, openQStats, leadStats, expiring30Data, expiredData] = await Promise.allSettled([
+    const [subStats, openQStats, leadStats, alertsData] = await Promise.allSettled([
       api.get<{ total: number }>('/subscriptions?status=Active&limit=1'),
       api.get<{ total: number }>('/quick-quotes?status=Sent&limit=1'),
       api.get<{ total: number }>('/leads?status=New&limit=1'),
-      api.get<{ subscriptions: ExpiringSubscription[] }>('/subscriptions?expiring_days=30&limit=10'),
-      api.get<{ subscriptions: ExpiringSubscription[] }>('/subscriptions?status=Expired&limit=5'),
+      api.get<{ expired: ExpiringSubscription[]; expiringIn30: ExpiringSubscription[] }>('/subscriptions/alerts'),
     ]);
 
     if (subStats.status === 'fulfilled')    activeSubsCount  = subStats.value.total   ?? 0;
     if (openQStats.status === 'fulfilled')  openQuotesCount  = openQStats.value.total  ?? 0;
     if (leadStats.status === 'fulfilled')   activeLeadsCount = leadStats.value.total   ?? 0;
-    if (expiring30Data.status === 'fulfilled') expiringIn30 = expiring30Data.value.subscriptions ?? [];
-    if (expiredData.status === 'fulfilled')    expiredSubs  = expiredData.value.subscriptions   ?? [];
+    if (alertsData.status === 'fulfilled') {
+      expiringIn30 = alertsData.value.expiringIn30 ?? [];
+      expiredSubs  = alertsData.value.expired      ?? [];
+    }
   } catch { /* show zeroes */ }
+
+  const [user, categories, google] = await Promise.all([
+    getCurrentUser(),
+    api.get<{ itemValue: string; itemLabel: string }[]>('/master-data/subscription_category').catch(() => []),
+    api.get<Record<'slot1' | 'slot2', { resellerEmail?: string | null; name?: string | null } | undefined>>('/google-workspace/status').catch(() => null),
+  ]);
+  const resellerNames: Record<string, string> = {}; // email → display name
+  for (const slot of [google?.slot1, google?.slot2]) {
+    if (slot?.resellerEmail && slot.name) resellerNames[slot.resellerEmail] = slot.name;
+  }
 
   const urgentCount = expiringIn30.filter((s) => daysLeft(s.endDate) <= 7).length + expiredSubs.length;
 
   return (
-    <div className="max-w-5xl space-y-8">
+    <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
@@ -102,6 +114,7 @@ export default async function DashboardPage() {
           expiringIn30={expiringIn30}
           expiredSubs={expiredSubs}
           urgentCount={urgentCount}
+          tableContext={{ isAdmin: user?.role === 'Admin', categories: categories ?? [], resellerNames }}
         />
       )}
 

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { matchItemLine } from './item-line';
 import { applyProRataOnce } from './pro-rata';
+import { groupByCustomerAndDomain } from './expiry-order';
 import { pickLastDocs } from './last-docs';
 import { BillingCycle, BusinessType, Prisma, RenewalStatus, SubscriptionLifecycleStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -114,11 +115,26 @@ export class SubscriptionsService {
       }
     })();
 
-    const [subscriptions, total] = await Promise.all([
-      this.prisma.subscription.findMany({
+    // Expiry views (unless a column sort is chosen): one customer's and one domain's
+    // subscriptions stay together, so the page is cut after grouping the whole result.
+    let pageIds: string[] | null = null;
+    const isExpiryView = !!expiringDays || !!expiringOn || status === 'Expired' || status === 'Expiring_Soon';
+    if (isExpiryView && !sortBy) {
+      const keys = await this.prisma.subscription.findMany({
         where,
+        orderBy: { endDate: status === 'Expired' ? 'desc' : 'asc' },
+        select: { id: true, zohoCustomerName: true, domain: { select: { domainName: true } } },
+      });
+      pageIds = groupByCustomerAndDomain(keys, (k) => k.zohoCustomerName, (k) => k.domain?.domainName)
+        .slice(skip, skip + limit)
+        .map((k) => k.id);
+    }
+
+    const [rows, total] = await Promise.all([
+      this.prisma.subscription.findMany({
+        where: pageIds ? { id: { in: pageIds } } : where,
         orderBy,
-        skip,
+        skip: pageIds ? 0 : skip,
         take: limit,
         include: {
           organization: { select: { id: true, name: true, zohoOrgId: true, dataCenter: true } },
@@ -151,6 +167,10 @@ export class SubscriptionsService {
       }),
       this.prisma.subscription.count({ where }),
     ]);
+
+    const subscriptions = pageIds
+      ? pageIds.map((id) => rows.find((r) => r.id === id)!).filter(Boolean)
+      : rows;
 
     return { subscriptions: await this.withDisplayDocs(subscriptions), total, page, limit };
   }
@@ -947,6 +967,39 @@ export class SubscriptionsService {
   // ------------------------------------------------------------------
   // Bulk Export / Import CSV
   // ------------------------------------------------------------------
+  /**
+   * Dashboard alerts: the complete lists, with only the fields the panel shows.
+   * The paged list endpoint is not used because it loads far more per row.
+   */
+  async listAlerts() {
+    const select = {
+      id: true,
+      subscriptionNumber: true,
+      zohoCustomerId: true,
+      zohoCustomerName: true,
+      zohoItemName: true,
+      endDate: true,
+      lifecycleStatus: true,
+      domain: { select: { domainName: true } },
+      organization: { select: { id: true, name: true } },
+    } as const;
+
+    const [expired, expiringIn30] = await Promise.all([
+      this.prisma.subscription.findMany({
+        where: this.buildLifecycleWhere('Expired'),
+        select,
+        orderBy: { endDate: 'desc' }, // most recently expired first
+      }),
+      this.prisma.subscription.findMany({
+        where: this.buildLifecycleWhere(undefined, 30),
+        select,
+        orderBy: { endDate: 'asc' },
+      }),
+    ]);
+
+    return { expired, expiringIn30 };
+  }
+
   async exportCsv(params: {
     orgId?: string;
     status?: string;

@@ -38,7 +38,7 @@ interface Comment {
   createdAt: string;
 }
 
-interface Subscription {
+export interface Subscription {
   id: string;
   subscriptionNumber: string;
   zohoCustomerId: string | null;
@@ -1197,6 +1197,7 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
         },
       } : prev);
       setActionStates(prev => ({ ...prev, [key]: 'done' }));
+      router.refresh();
     } catch {
       setActionStates(prev => ({ ...prev, [key]: 'error' }));
     }
@@ -1243,6 +1244,7 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
         return { ...prev, subscription: { ...prev.subscription, renewalHistory: [...prev.subscription.renewalHistory, h] } };
       });
       setActionStates(prev => ({ ...prev, [key]: 'done' }));
+      router.refresh();
     } catch {
       setActionStates(prev => ({ ...prev, [key]: 'error' }));
     }
@@ -1319,6 +1321,7 @@ function RefreshZohoButton({ subscriptionId, domainName, zohoCustomerId, orgZoho
         };
       });
       setActionStates(prev => ({ ...prev, [key]: 'done' }));
+      router.refresh();
     } catch {
       setActionStates(prev => ({ ...prev, [key]: 'error' }));
     }
@@ -1708,6 +1711,9 @@ type ColDef = (typeof COLUMN_DEFS)[number];
 const SK_VIS    = 'subs_columns_v2';
 const SK_ORDER  = 'subs_col_order_v1';
 const SK_WIDTHS = 'subs_col_widths_v1';
+const EMBEDDED_MAX_W: Partial<Record<string, number>> = {
+  domain: 250, item: 250, qty_price: 125, status: 120, last_quote: 135, last_invoice: 140,
+};
 
 function lsGet<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
@@ -1915,15 +1921,23 @@ export function SubscriptionsTable({
   isAdmin = false,
   categories = [],
   resellerNames = {},
+  embedded = false,
 }: {
   subscriptions: Subscription[];
   initialSelectedIds?: string[];
   isAdmin?: boolean;
   categories?: { itemValue: string; itemLabel: string }[];
   resellerNames?: Record<string, string>; // email → display name
+  /** Shown inside another page (dashboard alerts): grouped by customer, no page toolbar or sorting. */
+  embedded?: boolean;
 }) {
   // ── Column state (order, widths, visibility) ─────────────────────────────
-  const { visibleCols, colOrder, setColOrder, colWidths, setColWidths, getW, orderedVisible, toggle } = useColState();
+  const { visibleCols, colOrder, setColOrder, colWidths, setColWidths, getW: savedW, orderedVisible: chosenCols, toggle } = useColState();
+  // The embedded table has less room, so Last Quote / Last Invoice must not be pushed off-screen.
+  const orderedVisible = embedded
+    ? chosenCols.filter(c => c.id !== 'reseller' && c.id !== 'gws_recon')
+    : chosenCols;
+  const getW = (id: ColId) => (embedded ? Math.min(savedW(id), EMBEDDED_MAX_W[id] ?? 110) : savedW(id));
 
   // ── Sort state from URL ───────────────────────────────────────────────────
   const searchParams = useSearchParams();
@@ -1932,7 +1946,7 @@ export function SubscriptionsTable({
 
   const handleSort = (colId: ColId) => {
     const col = COLUMN_DEFS.find(c => c.id === colId);
-    if (!col?.sortable) return;
+    if (embedded || !col?.sortable) return;
     const cur = sortBy === colId ? sortDir : undefined;
     const next = cur === 'asc' ? 'desc' : 'asc';
     const p = new URLSearchParams(searchParams.toString());
@@ -1978,9 +1992,13 @@ export function SubscriptionsTable({
   };
 
   // ── Table layout ──────────────────────────────────────────────────────────
-  const CUSTOMER_W = 230;
+  // Embedded: the dashboard row above already names the customer and company. Keep them
+  // here only when one block mixes several, so each row can still be told apart.
+  const oneCustomer = embedded && new Set(subscriptions.map(s => s.zohoCustomerName)).size === 1;
+  const showCustomerCol = !embedded || new Set(subscriptions.map(s => s.organization.name)).size > 1;
+  const CUSTOMER_W = !showCustomerCol ? 0 : embedded ? 140 : 230;
   const CHECKBOX_W = 44;
-  const ACTIONS_W  = 156; // 4 x 28px buttons + gaps + cell padding
+  const ACTIONS_W  = embedded ? 164 : 156; // 4 x 28px buttons + gaps + cell padding
   const tableMinWidth = CHECKBOX_W + CUSTOMER_W + orderedVisible.reduce((s, c) => s + getW(c.id), 0) + ACTIONS_W;
 
   const [selectedIds, setSelectedIds] = useState<string[]>(initialSelectedIds ?? []);
@@ -2000,7 +2018,7 @@ export function SubscriptionsTable({
   const [isPasteModalOpen, setIsPasteModalOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [recentQuoteWarning, setRecentQuoteWarning] = useState<{ id: string; name: string; quoteNumber: string; daysAgo: number }[]>([]);
-  const [groupByCustomer, setGroupByCustomer] = useState(false);
+  const [groupByCustomer, setGroupByCustomer] = useState(embedded);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [pendingQuoteIds, setPendingQuoteIds] = useState<string[] | null>(null);
   const [pendingCombined, setPendingCombined] = useState(false);
@@ -2504,72 +2522,74 @@ export function SubscriptionsTable({
         </div>
       )}
 
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setIsPasteModalOpen(true)}
-            className="px-3 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50 shadow-sm"
-          >
-            Bulk Select by Domains
-          </button>
-          <button
-            onClick={() => void handleSyncAllGoogle()}
-            disabled={!!gSyncJobId}
-            className="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 text-xs font-semibold rounded-lg hover:bg-slate-50 shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden>
-              <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-              <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-              <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05"/>
-              <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-            </svg>
-            {gSyncJobId ? `Syncing ${gSyncStatus?.processed ?? 0}/${gSyncStatus?.total ?? '…'}` : 'Sync All Google'}
-          </button>
-          <button
-            onClick={() => { setGroupByCustomer(v => !v); setCollapsedGroups(new Set()); }}
-            className={`px-3 py-1.5 border text-xs font-semibold rounded-lg shadow-sm transition-all ${
-              groupByCustomer
-                ? 'bg-blue-600 text-white border-blue-700 hover:bg-blue-700'
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {groupByCustomer ? '▼ Grouped by Customer' : '⊞ Group by Customer'}
-          </button>
-          <ColumnsPanel visibleCols={visibleCols} toggle={toggle} />
-          {isAdmin && (
-            <button
-              onClick={handleBulkDelete}
-              disabled={selectedIds.length === 0 || isUpdatingStatus}
-              title={selectedIds.length === 0 ? "Select at least one subscription to delete" : "Delete selected subscriptions"}
-              className={`p-2 border rounded-lg transition-all active:scale-95 flex items-center justify-center ${
-                selectedIds.length > 0
-                  ? 'border-red-200 bg-red-50 text-red-600 hover:bg-red-100'
-                  : 'border-slate-200 bg-slate-50 text-slate-300 cursor-not-allowed'
-              }`}
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-        {isAdmin && (
+      {!embedded && (
+        <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <button
-              onClick={handleExportCsv}
-              className="px-3 py-1.5 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg bg-white hover:bg-slate-50 transition-all shadow-sm inline-flex items-center gap-1.5"
+              onClick={() => setIsPasteModalOpen(true)}
+              className="px-3 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50 shadow-sm"
             >
-              📤 Export CSV
+              Bulk Select by Domains
             </button>
             <button
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isImportingCsv}
-              className="px-3 py-1.5 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg bg-white hover:bg-slate-50 transition-all shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50"
+              onClick={() => void handleSyncAllGoogle()}
+              disabled={!!gSyncJobId}
+              className="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 text-xs font-semibold rounded-lg hover:bg-slate-50 shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50"
             >
-              📥 {isImportingCsv ? 'Importing…' : 'Import CSV'}
+              <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden>
+                <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
+                <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
+                <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05"/>
+                <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
+              </svg>
+              {gSyncJobId ? `Syncing ${gSyncStatus?.processed ?? 0}/${gSyncStatus?.total ?? '…'}` : 'Sync All Google'}
             </button>
-            <input type="file" className="hidden" ref={fileInputRef} onChange={handleImportCsv} />
+            <button
+              onClick={() => { setGroupByCustomer(v => !v); setCollapsedGroups(new Set()); }}
+              className={`px-3 py-1.5 border text-xs font-semibold rounded-lg shadow-sm transition-all ${
+                groupByCustomer
+                  ? 'bg-blue-600 text-white border-blue-700 hover:bg-blue-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {groupByCustomer ? '▼ Grouped by Customer' : '⊞ Group by Customer'}
+            </button>
+            <ColumnsPanel visibleCols={visibleCols} toggle={toggle} />
+            {isAdmin && (
+              <button
+                onClick={handleBulkDelete}
+                disabled={selectedIds.length === 0 || isUpdatingStatus}
+                title={selectedIds.length === 0 ? "Select at least one subscription to delete" : "Delete selected subscriptions"}
+                className={`p-2 border rounded-lg transition-all active:scale-95 flex items-center justify-center ${
+                  selectedIds.length > 0
+                    ? 'border-red-200 bg-red-50 text-red-600 hover:bg-red-100'
+                    : 'border-slate-200 bg-slate-50 text-slate-300 cursor-not-allowed'
+                }`}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
           </div>
-        )}
-      </div>
+          {isAdmin && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleExportCsv}
+                className="px-3 py-1.5 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg bg-white hover:bg-slate-50 transition-all shadow-sm inline-flex items-center gap-1.5"
+              >
+                📤 Export CSV
+              </button>
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isImportingCsv}
+                className="px-3 py-1.5 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg bg-white hover:bg-slate-50 transition-all shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                📥 {isImportingCsv ? 'Importing…' : 'Import CSV'}
+              </button>
+              <input type="file" className="hidden" ref={fileInputRef} onChange={handleImportCsv} />
+            </div>
+          )}
+        </div>
+      )}
 
       {importResult && (
         <div className={`rounded-xl border px-4 py-3 text-sm ${
@@ -2659,11 +2679,11 @@ export function SubscriptionsTable({
       )}
 
       {/* Scrollable table — sticky header, H + V scroll, fixed layout */}
-      <div className="rounded-xl border border-slate-200 overflow-auto max-h-[calc(100vh-290px)] bg-white">
+      <div className={`rounded-xl border border-slate-200 overflow-auto bg-white ${embedded ? '' : 'max-h-[calc(100vh-290px)]'}`}>
         <table className="w-full text-sm" style={{ tableLayout: 'fixed', minWidth: tableMinWidth }}>
           <colgroup>
             <col style={{ width: CHECKBOX_W }} />
-            <col style={{ width: CUSTOMER_W }} />
+            {showCustomerCol && <col style={{ width: CUSTOMER_W }} />}
             {orderedVisible.map(col => <col key={col.id} style={{ width: getW(col.id) }} />)}
             <col style={{ width: ACTIONS_W }} />
           </colgroup>
@@ -2680,9 +2700,11 @@ export function SubscriptionsTable({
                 />
               </th>
               {/* Customer — fixed, always first */}
-              <th className="px-4 py-3 text-left font-semibold text-slate-600 text-xs uppercase tracking-wide" style={{ width: CUSTOMER_W }}>
-                Customer
-              </th>
+              {showCustomerCol && (
+                <th className="px-4 py-3 text-left font-semibold text-slate-600 text-xs uppercase tracking-wide" style={{ width: CUSTOMER_W }}>
+                  {embedded ? 'Company' : 'Customer'}
+                </th>
+              )}
               {/* Reorderable columns */}
               {orderedVisible.map(col => (
                 <th
@@ -2697,11 +2719,13 @@ export function SubscriptionsTable({
                   onClick={() => col.sortable && handleSort(col.id)}
                 >
                   <div className="flex items-center gap-1.5 px-4 py-3 overflow-hidden">
-                    <span className="opacity-0 group-hover/hdr:opacity-100 transition-opacity flex-shrink-0" title="Drag to reorder">
-                      <GripIcon />
-                    </span>
+                    {!embedded && (
+                      <span className="opacity-0 group-hover/hdr:opacity-100 transition-opacity flex-shrink-0" title="Drag to reorder">
+                        <GripIcon />
+                      </span>
+                    )}
                     <span className="truncate font-semibold text-slate-600 text-xs uppercase tracking-wide">{col.label}</span>
-                    {col.sortable && <SortIcon active={sortBy === col.id} dir={sortBy === col.id ? sortDir : undefined} />}
+                    {col.sortable && !embedded && <SortIcon active={sortBy === col.id} dir={sortBy === col.id ? sortDir : undefined} />}
                   </div>
                   {/* Resize handle */}
                   <div
@@ -2714,7 +2738,24 @@ export function SubscriptionsTable({
                 </th>
               ))}
               {/* Actions */}
-              <th className="px-3 py-3 sticky right-0 bg-slate-50" style={{ width: ACTIONS_W }} />
+              <th className="px-1.5 py-2 sticky right-0 bg-slate-50" style={{ width: ACTIONS_W }}>
+                {oneCustomer && subscriptions.length > 0 && (
+                  <div className="flex items-center justify-end gap-1">
+                    <button type="button" onClick={() => handleGroupQuote(subscriptions)} disabled={isQuoting}
+                      title="Generate Quote"
+                      className="px-2.5 py-1 bg-blue-600 text-white text-[11px] font-semibold rounded-lg hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap">
+                      {isQuoting ? '…' : 'Quote'}
+                    </button>
+                    {subscriptions.length > 1 && (
+                      <button type="button" onClick={() => handleGroupCombinedQuote(subscriptions)} disabled={isQuoting}
+                        title="One combined estimate — all subscriptions as separate line items"
+                        className="px-2.5 py-1 bg-violet-600 text-white text-[11px] font-semibold rounded-lg hover:bg-violet-700 disabled:opacity-50 whitespace-nowrap">
+                        Combined
+                      </button>
+                    )}
+                  </div>
+                )}
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -2727,45 +2768,47 @@ export function SubscriptionsTable({
                   return (
                     <Fragment key={customerKey}>
                       {/* Group header row */}
-                      <tr className="bg-slate-100/90 border-y border-slate-200">
-                        <td className="px-4 py-2">
-                          <input
-                            type="checkbox"
-                            checked={allSelected}
-                            ref={el => { if (el) el.indeterminate = someSelected && !allSelected; }}
-                            onChange={() => toggleGroupSelection(groupSubs)}
-                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                          />
-                        </td>
-                        <td colSpan={2 + orderedVisible.length} className="px-4 py-2">
-                          <div className="flex items-center gap-3">
-                            <button onClick={() => toggleGroupCollapse(customerKey)} className="text-slate-400 hover:text-slate-700 text-[11px] font-bold w-4 text-center shrink-0">
-                              {isCollapsed ? '▶' : '▼'}
-                            </button>
-                            {firstSub.zohoCustomerId ? (
-                              <Link href={`/dashboard/customers/${firstSub.zohoCustomerId}?org_id=${firstSub.organization.id}`} className="font-bold text-blue-700 hover:underline text-[13px]">
-                                {customerKey}
-                              </Link>
-                            ) : (
-                              <span className="font-bold text-slate-800 text-[13px]">{customerKey}</span>
-                            )}
-                            <span className="text-[11px] text-slate-500 bg-slate-200 px-2 py-0.5 rounded-full shrink-0">
-                              {groupSubs.length} subscription{groupSubs.length !== 1 ? 's' : ''}
-                            </span>
-                            <button onClick={() => handleGroupQuote(groupSubs)} disabled={isQuoting}
-                              className="px-3 py-1 bg-blue-600 text-white text-[11px] font-semibold rounded-lg hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap">
-                              {isQuoting ? 'Generating…' : 'Generate Quote'}
-                            </button>
-                            {groupSubs.length > 1 && (
-                              <button onClick={() => handleGroupCombinedQuote(groupSubs)} disabled={isQuoting}
-                                title="One combined estimate — all subscriptions as separate line items"
-                                className="px-3 py-1 bg-violet-600 text-white text-[11px] font-semibold rounded-lg hover:bg-violet-700 disabled:opacity-50 whitespace-nowrap">
-                                🔗 Combined
+                      {!oneCustomer && (
+                        <tr className="bg-slate-100/90 border-y border-slate-200">
+                          <td className="px-4 py-2">
+                            <input
+                              type="checkbox"
+                              checked={allSelected}
+                              ref={el => { if (el) el.indeterminate = someSelected && !allSelected; }}
+                              onChange={() => toggleGroupSelection(groupSubs)}
+                              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                            />
+                          </td>
+                          <td colSpan={(showCustomerCol ? 2 : 1) + orderedVisible.length} className="px-4 py-2">
+                            <div className="flex items-center gap-3">
+                              <button onClick={() => toggleGroupCollapse(customerKey)} className="text-slate-400 hover:text-slate-700 text-[11px] font-bold w-4 text-center shrink-0">
+                                {isCollapsed ? '▶' : '▼'}
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
+                              {firstSub.zohoCustomerId ? (
+                                <Link href={`/dashboard/customers/${firstSub.zohoCustomerId}?org_id=${firstSub.organization.id}`} className="font-bold text-blue-700 hover:underline text-[13px]">
+                                  {customerKey}
+                                </Link>
+                              ) : (
+                                <span className="font-bold text-slate-800 text-[13px]">{customerKey}</span>
+                              )}
+                              <span className="text-[11px] text-slate-500 bg-slate-200 px-2 py-0.5 rounded-full shrink-0">
+                                {groupSubs.length} subscription{groupSubs.length !== 1 ? 's' : ''}
+                              </span>
+                              <button onClick={() => handleGroupQuote(groupSubs)} disabled={isQuoting}
+                                className="px-3 py-1 bg-blue-600 text-white text-[11px] font-semibold rounded-lg hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap">
+                                {isQuoting ? 'Generating…' : 'Generate Quote'}
+                              </button>
+                              {groupSubs.length > 1 && (
+                                <button onClick={() => handleGroupCombinedQuote(groupSubs)} disabled={isQuoting}
+                                  title="One combined estimate — all subscriptions as separate line items"
+                                  className="px-3 py-1 bg-violet-600 text-white text-[11px] font-semibold rounded-lg hover:bg-violet-700 disabled:opacity-50 whitespace-nowrap">
+                                  🔗 Combined
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
                       {/* Group subscription rows */}
                       {!isCollapsed && groupSubs.map((sub) => {
                         const isSelected = selectedIds.includes(sub.id);
@@ -2776,13 +2819,15 @@ export function SubscriptionsTable({
                                 ? 'bg-amber-50 ring-1 ring-inset ring-amber-300'
                                 : isSelected ? 'bg-blue-50' : 'bg-white hover:bg-slate-50'
                             }`}>
-                            <td className="px-4 py-2.5 pl-9" onClick={e => e.stopPropagation()}>
+                            <td className={oneCustomer ? 'px-3 py-2.5' : 'px-4 py-2.5 pl-9'} onClick={e => e.stopPropagation()}>
                               <input type="checkbox" checked={isSelected} onChange={() => toggleOne(sub.id)} className="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                             </td>
                             {/* Customer (org name in grouped view) */}
-                            <td className="px-4 py-2.5 overflow-hidden">
-                              <OrgBadge name={sub.organization.name} />
-                            </td>
+                            {showCustomerCol && (
+                              <td className="px-4 py-2.5 overflow-hidden">
+                                <OrgBadge name={sub.organization.name} />
+                              </td>
+                            )}
                             {orderedVisible.map(col => (
                               <td key={col.id} style={{ width: getW(col.id) }} className={CELL_CLS[col.id]}
                                   onClick={col.id === 'domain' ? e => e.stopPropagation() : undefined}>
